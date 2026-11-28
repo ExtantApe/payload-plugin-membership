@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Changed (breaking for hosts that set `scopeField`)
+
+Single-site hosts (no `scopeField`) need no changes. Hosts with several sites should upgrade and then follow the steps below.
+
+- The plugin refuses to build when only one of `scopeField` and `scopeOf` is set. Set both or neither.
+- `scopeOf` returns the site id as a non-empty string. Anything else (`null`, an empty string, a number, a throw) is no site. Return `String(id)` if your ids are numbers.
+- With no site, `POST /api/<memberships>/checkout` and `startCheckout` answer 404 (`Not found.`) before they read anything or call Stripe. Server code must pass `scope` to `startCheckout`.
+- Only tiers and categories of the membership's own site can be chosen, at checkout and on a change of plan. A tier or category with no site is not offered. `changeMembership` answers 404 for a membership with no site.
+- `getBackers` takes `{ scope }` for one site or `{ allSites: true }` for every site, and throws for anything else. `myMembership` throws without a `scope`.
+
+### Added
+
+- `scope` on the `membership` and `payment` that `onPayment` and `onStatusChange` receive: the membership's site, or `null` on a single site and for a membership with no site.
+
+**Upgrade steps for hosts with `scopeField`.** Set `scopeOf` if you hadn't. Pass a `scope` to every `startCheckout` and `myMembership` call, and `scope` or `allSites: true` to every `getBackers` call. Then, from server code, find memberships with no site (the README has the query), and give each its site (and its payments, if you added the field there). Where you can't, `cancelMembership` ends a membership at the close of the paid period, with no refund. To stop one now or refund, do that in Stripe. A member who joins again before then pays for both. Run the query again a day later, because a Checkout opened before the upgrade can still finish. Give a site to any tier or category without one. To check: a checkout with no site answers 404 and saves nothing, a checkout on a site works, and the query finds nothing. The README's Sites section and upgrade steps have the details.
+
+### Tested
+
+- `test/site-scope.test.ts` (17 tests) against an in-memory MongoDB and a fake Stripe, on a host with `scopeField` and `scopeOf` and no tenant plugin: the build refusals; checkout over REST and the Local API with no site, an empty or blank string, a number or an object, answering 404 with no row saved and no Stripe call; only the site's own tiers offered; the site on memberships, payments and hook records; `changeMembership` on a row with no site; `getBackers` and `myMembership` with and without a site; the README's query for rows with no site, the member endpoints on such a row, cancelling it and giving it a site, and a webhook payment for it. A single-site host checks out, reads and changes plans with no scope, and the existing single-site tests pass unchanged. `test/upgrade.test.ts` and `test/stripe-product.test.ts` now set `scopeOf` and pass a scope. The tests' MongoDB now binds to 127.0.0.1 without a Unix socket. Full suite (148 tests in 10 files) twice, typecheck, build and the leak check, on Payload 3.94.2 with Node 26.13.0. Not tested: real Stripe, databases other than MongoDB, a host whose site ids are numbers, and an upgrade of a real database with rows that have no site.
+
 ## 0.3.1 (2026-11-28)
 
 ### Changed (Node versions)

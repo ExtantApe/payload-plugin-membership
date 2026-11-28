@@ -59,7 +59,7 @@ async function joinAndPay(member: Doc, site: string, tier: Doc, sub: string, inv
 }
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
   payload = await getPayload({
     key: KEY,
     config: await buildConfig({

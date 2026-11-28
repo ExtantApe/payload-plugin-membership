@@ -17,7 +17,7 @@ const SLUGS = ['membership-tiers', 'membership-categories'] as const
 let mongo: MongoMemoryReplSet
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
 }, 120_000)
 
 afterAll(async () => {
@@ -56,6 +56,7 @@ describe.each([
           membershipPlugin({
             stripe,
             scopeField: 'site',
+            scopeOf: () => 'a',
             canManage: ({ req }) => {
               const u = req.user as Doc
               return u.role === 'manager' ? { site: { equals: u.site } } : u.role === 'admin'
@@ -238,7 +239,7 @@ describe.each([
         startCheckout(payload, {
           user: { id: member.id, email },
           interval: 'month',
-          scope: null,
+          scope: 'a',
           successURL: 'https://members.example.com/ok',
           cancelURL: 'https://members.example.com/no',
           ...(collection === 'membership-tiers' ? { tier: String(copy.id) } : { pledges: [{ category: String(copy.id), amount: 900 }] }),

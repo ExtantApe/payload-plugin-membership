@@ -26,7 +26,7 @@ let snakes: Doc
 const event = (type: string, object: Doc) => ({ id: `evt_${++n}`, type, data: { object } })
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
   payload = await getPayload({
     config: await buildConfig({
       secret: 'test-secret-not-for-production',

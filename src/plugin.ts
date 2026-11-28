@@ -15,6 +15,10 @@ import type { MembershipPluginOptions, ResolvedMembership, StripeLike } from './
 export const membershipPlugin =
   (options: MembershipPluginOptions = {}): Plugin =>
   (config: Config): Config => {
+    const hasField = typeof options.scopeField === 'string' && options.scopeField !== ''
+    const hasOf = typeof options.scopeOf === 'function'
+    if ((options.scopeField !== undefined || options.scopeOf !== undefined) && !(hasField && hasOf))
+      throw new Error('Membership: set scopeField and scopeOf together (a field name and a function), or neither.')
     let client: StripeLike | null | undefined = options.stripe
     const o: ResolvedMembership = {
       tiers: options.slugs?.tiers ?? 'membership-tiers',
