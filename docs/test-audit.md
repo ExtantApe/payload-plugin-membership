@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-11-28: the Node range
+
+Suite: 129 tests in 8 files before, 131 in 9 after.
+
+Covered: `test/engines.test.ts` checks that `engines.node` equals the installed Payload's while that Payload is the peer minimum (it skips when a later Payload is installed), and that the lockfile's root `engines` matches `package.json`. The full suite passed twice on Node 26.13.0, which is below the new range. CI uses Node 24 through `setup-node`; the last run on main before this change used 24.22.3, which is inside it.
+
+Gaps skipped: how package managers enforce `engines` is theirs to test. Node 22 and Node 26.13.1 or newer haven't run the suite. The README status note is prose, checked by reading it against the tests.
+
 ## 2026-11-28: the 0.3.0 release and the Payload 3.94.2 floor
 
 Suite: 129 tests in 8 files. The release commit changed the version, the peer range, the development dependencies, the lockfile, the CHANGELOG and the README. It changed no source or test file.
