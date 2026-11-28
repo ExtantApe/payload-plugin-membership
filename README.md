@@ -7,7 +7,7 @@ Patreon, or let members support **categories** with **their own amount** — or 
 > The automated tests run on Payload 3.94.2 with an in-memory MongoDB and a fake Stripe. CI runs them on
 > Node 24. They call REST and GraphQL in-process, and include `@payloadcms/plugin-multi-tenant` 3.94.2.
 > Not tested: real Stripe, the admin UI in a browser, REST or GraphQL through a running web server,
-> databases other than MongoDB, Payload versions after 3.94.2, Node 22, and upgrading a real 0.2.0
+> databases other than MongoDB, Payload versions after 3.94.2, Node 22, Node 26.13.1 or newer, and upgrading a real 0.2.0
 > database. You need Payload 3.94.2 or later, and Node ^22.23.5, ^24.22.3, or 26.13.1 or newer.
 
 - **Tiers** (Patreon-style): fixed monthly and/or yearly prices, perks, colors. Drag-and-drop order.
