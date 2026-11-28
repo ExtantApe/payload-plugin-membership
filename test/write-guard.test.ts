@@ -72,7 +72,7 @@ const raw = async (collection: string, id: unknown) => {
 const count = async (collection: string) => (await payload.count({ collection: collection as never })).totalDocs
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
   const drafts = (c: CollectionConfig): CollectionConfig => ({ ...c, versions: { drafts: true }, fields: [...c.fields, SITE_FIELD] })
   payload = await getPayload({
     key: KEY,

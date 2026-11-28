@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-11-28: sites with `scopeField`
+
+Suite: 131 tests in 9 files before, 148 in 10 after.
+
+Covered by `test/site-scope.test.ts`: the build refusal for each half of `scopeField`/`scopeOf`; checkout with no site, an empty or blank string, a number or an object, over REST and the Local API, answering 404 with no row and no Stripe call (a tier without a product shows no product was made); only the site's own tiers offered, never one with no site; the site on memberships, payments and both hook records; `changeMembership` refusing a row with no site and staying within its site; `getBackers` refusing every unclear option set and listing one site or all; `myMembership` refusing a missing or bad scope; the README's query, the member endpoints, cancelling and giving a site for a row with no site; a single-site host with no scope anywhere. `membership.test.ts` stays the main single-site check and passes unchanged.
+
+Also covered: a webhook payment for a row with no site is still recorded, with `scope: null` in the hook.
+
+Gaps skipped: numeric site ids are refused by the same check as other non-strings, which the test covers with a number. Real Stripe and other databases are out of reach here.
+
 ## 2026-11-28: the Node range
 
 Suite: 129 tests in 8 files before, 131 in 9 after.

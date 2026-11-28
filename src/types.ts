@@ -22,10 +22,14 @@ export type PaymentRecord = {
   /** Pledged amounts per category in this payment (pledge memberships). */
   pledges: { category: string; amount: number }[]
   tier: string | null
+  /** The membership's site (its `scopeField`), or `null` without `scopeField` or when the row has none. */
+  scope: string | null
 }
 
 export type MembershipRecord = {
   id: string
+  /** The membership's site (its `scopeField`), or `null` without `scopeField` or when the row has none. */
+  scope: string | null
   user: string
   kind: 'tier' | 'pledge'
   tier: string | null
@@ -78,9 +82,15 @@ export type MembershipPluginOptions = {
   currency?: string
   /** Public origin for Stripe return links. Default: `serverURL`. */
   publicURL?: string
-  /** A field that separates owners (e.g. `tenant`): new tiers/categories go A–Z among their own; memberships are per scope. */
+  /**
+   * A field that separates owners (e.g. `tenant`): new tiers/categories go A–Z among their own; memberships are per scope.
+   * Set it together with `scopeOf`, or neither: the plugin refuses to build with only one.
+   */
   scopeField?: string
-  /** The scope of a request (e.g. the site of the request's host), stored on new memberships. */
+  /**
+   * The scope of a request (e.g. the site of the request's host) as the site's id in a non-empty string, stored on new
+   * memberships. Anything else (`null`, an empty string, a number, a throw) is no site: checkout and the member endpoints answer 404.
+   */
   scopeOf?: (req: PayloadRequest) => Promise<string | null> | string | null
   /** Called once per paid invoice (idempotent: never twice for the same invoice). Award perks, votes, credits here. */
   onPayment?: (args: { payload: Payload; payment: PaymentRecord; membership: MembershipRecord }) => Promise<void> | void

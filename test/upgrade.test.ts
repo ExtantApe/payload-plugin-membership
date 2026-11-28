@@ -27,7 +27,7 @@ const rows: Record<string, Doc> = {}
 const stripeProducts = new Map<string, { metadata: Record<string, string> }>()
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
   payload = await getPayload({
     key: KEY,
     config: await buildConfig({
@@ -42,6 +42,7 @@ beforeAll(async () => {
         membershipPlugin({
           stripe,
           scopeField: 'site',
+          scopeOf: () => 'a',
           canManage: ({ req }) => ((req.user as Doc).role === 'manager' ? { site: { equals: (req.user as Doc).site } } : false),
           overrides: {
             tiers: (c) => ({ ...c, fields: [...c.fields, SITE_FIELD] }),

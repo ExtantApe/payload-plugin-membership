@@ -33,7 +33,7 @@ Patreon, or let members support **categories** with **their own amount** — or 
 
 - **Sponsors** (`@extantape/payload-plugin-sponsors`): tick "Members are listed as sponsors" on a tier, and call Sponsors' `upsertListing()` and `retireListing()` from `onStatusChange`. Your site makes the call; neither plugin imports the other.
 - **Roadmap** (`@extantape/payload-plugin-roadmap`): Roadmap's extra votes come from a number your site works out (`allocation.earned`), and a membership can be where they come from. There's no adapter for this. It's a few lines of your own code.
-- **Multi-tenant** (`@payloadcms/plugin-multi-tenant`): set `scopeField` and `scopeOf`, and each site has its own tiers and members. The member endpoints answer only for the site `scopeOf` names: another site's membership, or a request from a site `scopeOf` doesn't know, gets a 404, and so does a request where `scopeOf` throws (only the error's name is logged). Managers also need the collection's read access, so the tenant plugin's rules apply to them. Pass `scope` to `getBackers`, or it lists every site.
+- **Multi-tenant** (`@payloadcms/plugin-multi-tenant`): set `scopeField` and `scopeOf`, and each site has its own tiers and members. The member endpoints answer only for the site `scopeOf` names: another site's membership, or a request from a site `scopeOf` doesn't know, gets a 404, and so does a request where `scopeOf` throws (only the error's name is logged). Managers also need the collection's read access, so the tenant plugin's rules apply to them. See [Sites](#sites) for what `scopeOf` returns and how `getBackers` and `myMembership` take a site.
 
 **Family.** Membership is in the Patronage family, with Sponsors, Backing, Credits, Printify and Roadmap. Backing and Credits are named but not built yet, and the families are a working draft that may change.
 
@@ -91,10 +91,28 @@ Amounts are in cents. Server code can call `startCheckout`, `changeMembership`, 
 | `webhookSecret` | | Signing secret of the webhook endpoint |
 | `currency` | `usd` | |
 | `publicURL` | `serverURL` | Origin for Stripe return links |
-| `scopeField` / `scopeOf` | | Multi-site: the owner field (e.g. `tenant`) and how to read it from a request |
+| `scopeField` / `scopeOf` | | Multi-site: the owner field (e.g. `tenant`) and how to read it from a request. Set both or neither. See [Sites](#sites) |
 | `onPayment` | | Once per paid invoice |
 | `onStatusChange` | | When a membership's status changes |
 | `overrides` | | Adjust the generated collections |
+
+## Sites
+
+Leave out `scopeField` and `scopeOf` on a single site. For several sites, set both: the plugin
+refuses to build with only one of them.
+
+- `scopeOf(req)` returns the request's site id as a non-empty string. Anything else counts as no
+  site: `null`, an empty string, a number, or a throw. If your ids are numbers, return `String(id)`.
+- With no site, checkout answers 404 (`Not found.`) before it reads anything or calls Stripe, and so
+  do the member endpoints. Server code calling `startCheckout` passes `scope` the same way.
+- Each membership is saved with its site, and only tiers and categories of that site can be chosen,
+  at checkout and when the member changes plan. A tier or category with no site is never offered.
+  A membership with no site can't be changed (404) until it has one.
+- `getBackers(payload, { scope })` lists one site's wall. `getBackers(payload, { allSites: true })`
+  lists every site's. Anything else throws, including both at once.
+- `myMembership(payload, userId, scope)` needs the site too, and throws without it.
+- `onPayment` and `onStatusChange` get the site as `scope` on `membership` and `payment`. It is `null`
+  on a single site and for a row with no site, so don't treat `null` as a site.
 
 ## Access
 
@@ -231,6 +249,36 @@ Upgrading from 0.2.0, checks to run once from server code:
    category's own scope (on another site). If you localize `parent`, check it in each locale. A limited
    manager can't save such a category until its parent is cleared or moved into their scope, so fix
    these from server code or as a manager of every row.
+
+Upgrading, sites (only if you set `scopeField`):
+
+1. Set `scopeOf` too, if you hadn't. Make sure it returns the site id as a string.
+2. Pass a `scope` to every server call of `startCheckout` and `myMembership`. Pass `scope` or
+   `allSites: true` to every `getBackers` call.
+3. Find memberships that have no site, from server code. With `tenant` as your `scopeField`:
+
+   ```ts
+   const { docs } = await payload.find({
+     collection: 'memberships',
+     where: { or: [{ tenant: { exists: false } }, { tenant: { equals: null } }] },
+     depth: 0,
+     pagination: false,
+     overrideAccess: true,
+   })
+   ```
+
+   For a text field, also look for an empty string. For each row, first try to give it the site its
+   tier or categories belong to, with
+   `payload.update({ collection: 'memberships', id, data: { tenant: siteId }, overrideAccess: true })`,
+   and its payments too if you added the field to them. If you can't, `cancelMembership(payload, id)`
+   ends it at the close of the paid period, with no refund. To stop it now or refund, do that in
+   Stripe. A member who joins again before then pays for both. A row with no site can't be managed by
+   the member from any site, and it isn't on any one site's backers wall (`allSites: true` still lists
+   it). A Checkout opened before the upgrade can still finish afterwards and activate a row with no
+   site, so run the query again a day later.
+4. Give a site to any tier or category that has none, or it won't be offered.
+5. Check: a checkout with no site answers 404 and creates nothing, a checkout on a site works, and the
+   query in step 3 finds nothing.
 
 This version requires Payload 3.94.2 or later (peer range `^3.94.2`). Upgrade Payload before you
 install it.

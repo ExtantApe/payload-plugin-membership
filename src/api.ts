@@ -9,6 +9,18 @@ const ctx = { membershipSync: true }
 
 export const membershipOf = (payload: Payload): ResolvedMembership => payload.config.custom?.membership as ResolvedMembership
 
+/** A site id the plugin accepts: a string with something in it. Anything else is no site. */
+export const knownScope = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null)
+
+/** With `scopeField`, an unknown site is answered as if nothing were there: 404, before any lookup. */
+const notFound = () => new APIError('Not found.', 404, undefined, true)
+function requireScope(o: ResolvedMembership, scope: unknown): string | null {
+  if (!o.scopeField) return null
+  const known = knownScope(scope)
+  if (known === null) throw notFound()
+  return known
+}
+
 const stripeOf = (o: ResolvedMembership): StripeLike => {
   const s = o.stripe()
   if (!s) throw new APIError('Memberships are not available here yet.', 503, undefined, true)
@@ -23,7 +35,9 @@ type Line = { product: string; name: string; amount: number }
 /** Validates a choice and turns it into priced lines (creating Stripe products on first use). */
 async function linesFor(payload: Payload, o: ResolvedMembership, choice: Choice, scope: string | null): Promise<{ kind: 'tier' | 'pledge'; lines: Line[]; tier: Doc | null; pledges: { category: string; amount: number }[] }> {
   if (choice.interval !== 'month' && choice.interval !== 'year') throw new APIError('Choose monthly or yearly.', 400, undefined, true)
-  const inScope = (d: Doc) => !o.scopeField || !scope || idOf(d[o.scopeField]) === scope
+  // With `scopeField`, a row counts only when its own site is this exact site; a row with no site never does.
+  if (o.scopeField && knownScope(scope) === null) throw notFound()
+  const inScope = (d: Doc) => !o.scopeField || (scope !== null && idOf(d[o.scopeField]) === scope)
   if (choice.tier) {
     const tier = (await payload.findByID({ collection: o.tiers as CollectionSlug, id: choice.tier, depth: 0, overrideAccess: true, disableErrors: true })) as Doc | null
     const price = tier?.[choice.interval === 'month' ? 'monthly' : 'yearly']
@@ -64,23 +78,25 @@ const labelOf = (user: Doc, kind: 'tier' | 'pledge', tier: Doc | null, lines: Li
 
 /** Members in good standing (or still paying) block a second membership in the same scope. */
 async function currentMembership(payload: Payload, o: ResolvedMembership, userId: string, scope: string | null) {
-  const where: Where = { and: [{ user: { equals: userId } }, { status: { in: ['active', 'past_due', 'incomplete'] } }, ...(o.scopeField && scope ? [{ [o.scopeField]: { equals: scope } }] : [])] }
+  const where: Where = { and: [{ user: { equals: userId } }, { status: { in: ['active', 'past_due', 'incomplete'] } }, ...(o.scopeField ? [{ [o.scopeField]: { equals: scope } }] : [])] }
   return (await payload.find({ collection: o.memberships as CollectionSlug, where, limit: 1, depth: 0, overrideAccess: true })).docs[0] as Doc | undefined
 }
 
 /**
  * Starts a membership: validates the choice, records it as pending and opens
  * Stripe Checkout (a subscription with the member's own amounts). Returns the
- * Checkout URL; the webhook activates it once Stripe confirms.
+ * Checkout URL; the webhook activates it once Stripe confirms. With `scopeField`,
+ * `scope` must be the site's id as a non-empty string, or this answers 404
+ * before it reads anything or calls Stripe.
  */
 export async function startCheckout(
   payload: Payload,
   args: Choice & { user: Doc; successURL: string; cancelURL: string; scope?: string | null; wall?: { show?: boolean; name?: string | null } },
 ): Promise<{ url: string; membership: string }> {
   const o = membershipOf(payload)
+  const scope = requireScope(o, args.scope)
   if (!(await checkoutAllowed(o, payload))) throw new APIError('Memberships are not available here yet.', 503, undefined, true)
   const stripe = stripeOf(o)
-  const scope = args.scope ?? null
   if (await currentMembership(payload, o, String(args.user.id), scope)) throw new APIError('You already have a membership: change it instead.', 409, undefined, true)
   const { kind, lines, tier, pledges } = await linesFor(payload, o, args, scope)
   const previous = (
@@ -99,7 +115,7 @@ export async function startCheckout(
       currency: o.currency,
       status: 'pending',
       wall: { show: Boolean(args.wall?.show), name: args.wall?.name?.trim().slice(0, 80) || null },
-      ...(o.scopeField && scope ? { [o.scopeField]: scope } : {}),
+      ...(o.scopeField ? { [o.scopeField]: scope } : {}),
     } as never,
     overrideAccess: true,
     context: ctx,
@@ -119,12 +135,16 @@ export async function startCheckout(
   return { url: session.url, membership: String(membership.id) }
 }
 
-/** Changes the tier or pledges of a running membership (same interval; takes effect from the next invoice). */
+/**
+ * Changes the tier or pledges of a running membership (same interval; takes effect from the next invoice).
+ * With `scopeField`, only to tiers and categories of the membership's own site; a membership with no
+ * site can't be changed (404) until it is given one.
+ */
 export async function changeMembership(payload: Payload, membershipId: string, choice: Omit<Choice, 'interval'>): Promise<Doc> {
   const o = membershipOf(payload)
   const m = (await payload.findByID({ collection: o.memberships as CollectionSlug, id: membershipId, depth: 1, overrideAccess: true })) as Doc
   if (!m.stripe?.subscription || !['active', 'past_due'].includes(m.status)) throw new APIError('Only a running membership can be changed.', 409, undefined, true)
-  const scope = o.scopeField ? idOf(m[o.scopeField]) : null
+  const scope = o.scopeField ? requireScope(o, idOf(m[o.scopeField])) : null
   const { kind, lines, tier, pledges } = await linesFor(payload, o, { ...choice, interval: m.interval }, scope)
   const stripe = stripeOf(o)
   const sub = await stripe.subscriptions.retrieve(m.stripe.subscription)
@@ -162,8 +182,11 @@ export async function portalLink(payload: Payload, membershipId: string, returnU
 const statusFrom = (s: string): MembershipStatus =>
   s === 'active' || s === 'trialing' ? 'active' : s === 'past_due' || s === 'unpaid' ? 'past_due' : s === 'incomplete' ? 'incomplete' : s === 'paused' ? 'past_due' : 'canceled'
 
-const recordOf = (m: Doc): MembershipRecord => ({
+const scopeOfRow = (o: ResolvedMembership, m: Doc): string | null => (o.scopeField ? knownScope(idOf(m[o.scopeField])) : null)
+
+const recordOf = (o: ResolvedMembership, m: Doc): MembershipRecord => ({
   id: String(m.id),
+  scope: scopeOfRow(o, m),
   user: String(idOf(m.user)),
   kind: m.kind,
   tier: idOf(m.tier),
@@ -176,7 +199,7 @@ const recordOf = (m: Doc): MembershipRecord => ({
 
 async function setMembership(payload: Payload, o: ResolvedMembership, m: Doc, data: Doc): Promise<Doc> {
   const updated = (await payload.update({ collection: o.memberships as CollectionSlug, id: m.id, data: data as never, overrideAccess: true, depth: 0, context: ctx })) as Doc
-  if (data.status && data.status !== m.status && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(updated), previous: m.status ?? null })
+  if (data.status && data.status !== m.status && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
   return updated
 }
 
@@ -225,7 +248,7 @@ export async function handleStripeEvent(payload: Payload, event: StripeEvent): P
       try {
         payment = (await payload.create({
           collection: o.payments as CollectionSlug,
-          data: { membership: m.id, user: idOf(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, invoiceId: obj.id, tier: idOf(m.tier), pledges, ...(o.scopeField && m[o.scopeField] ? { [o.scopeField]: idOf(m[o.scopeField]) } : {}) } as never,
+          data: { membership: m.id, user: idOf(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, invoiceId: obj.id, tier: idOf(m.tier), pledges, ...(scopeOfRow(o, m) !== null ? { [o.scopeField!]: idOf(m[o.scopeField!]) } : {}) } as never,
           overrideAccess: true,
           context: ctx,
           // One document, kept unique by the invoiceId index; no transaction needed. Inside one,
@@ -252,12 +275,12 @@ export async function handleStripeEvent(payload: Payload, event: StripeEvent): P
         m.status !== 'active' &&
         (await payload.db.updateOne({ collection: memberships, where: { and: [{ id: { equals: m.id } }, { status: { not_equals: 'active' } }] }, data: { status: 'active' } as never }))
       const updated = (await payload.findByID({ collection: memberships, id: m.id, depth: 0, overrideAccess: true })) as Doc
-      if (activated && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(updated), previous: m.status ?? null })
+      if (activated && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
       if (o.onPayment)
         await o.onPayment({
           payload,
-          membership: recordOf(updated),
-          payment: { id: String(payment.id), membership: String(m.id), user: String(idOf(m.user)), amount: obj.amount_paid, currency: payment.currency, paidAt, invoiceId: obj.id, pledges: pledges as never, tier: idOf(m.tier) },
+          membership: recordOf(o, updated),
+          payment: { id: String(payment.id), membership: String(m.id), user: String(idOf(m.user)), amount: obj.amount_paid, currency: payment.currency, paidAt, invoiceId: obj.id, pledges: pledges as never, tier: idOf(m.tier), scope: scopeOfRow(o, m) },
         })
       return 'handled'
     }
@@ -295,10 +318,20 @@ export type BackerGroup<T> = { group: T; backers: Backer[] }
  * The backers wall: active members who chose to be shown, under their tier or
  * under each category they support, A–Z within each (user decision for
  * the original site). Groups follow the admin's (drag-and-drop) order.
+ *
+ * With `scopeField`, pass the site's id as `scope` for that site's wall, or `allSites: true` for
+ * every site's together. Anything else throws, so a wall never lists more than was asked for.
+ * Without `scopeField`, both are ignored.
  */
-export async function getBackers(payload: Payload, opts: { scope?: string | null; locale?: string } = {}): Promise<{ tiers: BackerGroup<Doc>[]; categories: BackerGroup<Doc>[] }> {
+export async function getBackers(payload: Payload, opts: { scope?: string | null; allSites?: boolean; locale?: string } = {}): Promise<{ tiers: BackerGroup<Doc>[]; categories: BackerGroup<Doc>[] }> {
   const o = membershipOf(payload)
-  const scoped = (w: Where[]): Where => ({ and: [...w, ...(o.scopeField && opts.scope ? [{ [o.scopeField]: { equals: opts.scope } }] : [])] })
+  let scope: string | null = null
+  if (o.scopeField) {
+    scope = knownScope(opts.scope)
+    const allSites = opts.allSites === true
+    if (allSites === (scope !== null)) throw new Error('getBackers needs either a scope (the site’s id as a non-empty string) or allSites: true, not both, when scopeField is set.')
+  }
+  const scoped = (w: Where[]): Where => ({ and: [...w, ...(o.scopeField && scope !== null ? [{ [o.scopeField]: { equals: scope } }] : [])] })
   const read = { depth: 0, pagination: false as const, overrideAccess: true, locale: opts.locale as never }
   const [members, tiers, categories] = await Promise.all([
     payload.find({ collection: o.memberships as CollectionSlug, where: scoped([{ status: { equals: 'active' } }, { 'wall.show': { equals: true } }]), select: { kind: true, tier: true, pledges: true, wall: true, startedAt: true } as never, ...read }),
@@ -322,9 +355,13 @@ export async function getBackers(payload: Payload, opts: { scope?: string | null
   }
 }
 
-/** The signed-in member's current membership in a scope (for account pages). */
+/**
+ * The signed-in member's current membership in a scope (for account pages). With `scopeField`, `scope`
+ * must be the site's id as a non-empty string, or this throws.
+ */
 export async function myMembership(payload: Payload, userId: string, scope: string | null = null): Promise<Doc | null> {
   const o = membershipOf(payload)
-  const where: Where = { and: [{ user: { equals: userId } }, { status: { not_equals: 'pending' } }, ...(o.scopeField && scope ? [{ [o.scopeField]: { equals: scope } }] : [])] }
+  if (o.scopeField && knownScope(scope) === null) throw new Error('myMembership needs a scope (the site’s id as a non-empty string) when scopeField is set.')
+  const where: Where = { and: [{ user: { equals: userId } }, { status: { not_equals: 'pending' } }, ...(o.scopeField ? [{ [o.scopeField]: { equals: scope } }] : [])] }
   return ((await payload.find({ collection: o.memberships as CollectionSlug, where, sort: '-createdAt', limit: 1, depth: 1, overrideAccess: true })).docs[0] as Doc) ?? null
 }

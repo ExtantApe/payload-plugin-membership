@@ -58,7 +58,7 @@ const versionsOf = async (collection: string, id: unknown) =>
   (await payload.findVersions({ collection: collection as never, where: { parent: { equals: id } }, sort: 'createdAt', depth: 0, pagination: false, locale: 'all' as never })).docs as Doc[]
 
 beforeAll(async () => {
-  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } })
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1', args: ['--nounixsocket'] } })
   const withSite = (c: CollectionConfig, versions: CollectionConfig['versions']): CollectionConfig => ({ ...c, versions, fields: [...c.fields, SITE_FIELD] })
   // Only the parent is localized, as a host might do through `overrides`.
   const localParent = (fields: Field[]) => fields.map((f) => ('name' in f && f.name === 'parent' ? ({ ...f, localized: true } as Field) : f))

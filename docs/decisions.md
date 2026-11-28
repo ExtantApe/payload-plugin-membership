@@ -36,3 +36,13 @@ Decided:
 
 - Owner decision: "Fix in a 0.3.1 later (Recommended)".
 - `engines.node` is `^22.23.5 || ^24.22.3 || >=26.13.1`, as in Payload 3.94.2, the oldest Payload the peer range allows. It was `>=20.9`, which named Node versions that Payload doesn't support. The version number changes when 0.3.1 is released.
+
+## 2026-11-28: with `scopeField`, every membership has a known site
+
+- `scopeField` and `scopeOf` are set together or not at all; the plugin refuses to build with one.
+- A site is a non-empty string. Anything else from `scopeOf` or in `scope` is no site, and with no site checkout and the member endpoints answer 404 before any read or Stripe call. When a check can't tell the site, the answer is no.
+- Tiers and categories count only when their own site is the membership's site; one with no site is never offered.
+- The readers take a site: `getBackers` needs `scope` or an explicit `allSites: true`, and `myMembership` needs `scope`. Both throw otherwise, so a call can't list more than it asked for.
+- Webhooks still record payments for a row with no site, so no payment is lost; the host gives such rows a site or cancels them (README upgrade steps).
+- Hook records carry `scope`, so perks can follow the site.
+- Single-site hosts are unchanged. This is breaking for multi-site hosts, so it belongs in a minor version (0.4.0).
