@@ -31,3 +31,8 @@ Decided:
 - Owner decision (D342): "Release it (Recommended)", "0.3.0 (Recommended)", "Push now (Recommended)", "Raise peer to ^3.94.2".
 - The `payload` peer range is `^3.94.2`. It was `^3.80.0`. This breaks installs on an older Payload, so the CHANGELOG and README say a host must upgrade Payload first.
 - npm publishing still waits for the owner's approval of the staged release.
+
+## 2026-11-28: the Node range follows Payload 3.94.2, in 0.3.1
+
+- Owner decision: "Fix in a 0.3.1 later (Recommended)".
+- `engines.node` is `^22.23.5 || ^24.22.3 || >=26.13.1`, as in Payload 3.94.2, the oldest Payload the peer range allows. It was `>=20.9`, which named Node versions that Payload doesn't support. The version number changes when 0.3.1 is released.

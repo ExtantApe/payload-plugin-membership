@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed (Node versions)
+
+- `engines.node` is now `^22.23.5 || ^24.22.3 || >=26.13.1` (it was `>=20.9`), the same range as Payload 3.94.2, the oldest Payload this plugin allows. A host must run one of those Node versions: 22.23.5 or a later 22, 24.22.3 or a later 24, or 26.13.1 or newer. On any other version a package manager warns, or refuses to install if it enforces `engines`.
+- The README has a status note near the top: what has and hasn't been tested, and the Payload and Node versions you need. The Install section names the Node range too.
+- Tested: `test/engines.test.ts` (2 tests) checks that the range matches the installed Payload's while that Payload is the peer minimum (skipped otherwise), and that the lockfile's matches. `npm ci`, typecheck, 131 tests in 9 files run twice, build and the leak check, on Payload 3.94.2 with Node 26.13.0, which is just below the new range (npm warned). Not tested: this change on a Node version inside the range (CI uses Node 24), Node 22, Node 26.13.1 or newer, and an install with `engines` enforced.
+
 ## 0.3.0 (2026-11-28)
 
 ### Requires Payload 3.94.2 or later (breaking for hosts on older Payload)
