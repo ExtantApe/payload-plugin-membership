@@ -28,6 +28,8 @@ const PAYS = 'membership-payments'
 const NESTED = [
   { name: 'extra', type: 'group' as const, fields: [{ name: 'inner', type: 'group' as const, fields: [{ name: 'label', type: 'text' as const }] }] },
   { type: 'tabs' as const, tabs: [{ name: 'profile', fields: [{ name: 'social', type: 'group' as const, fields: [{ name: 'handle', type: 'text' as const }] }] }] },
+  // A host-added blocks field whose block holds a group.
+  { name: 'sections', type: 'blocks' as const, blocks: [{ slug: 'card', fields: [{ name: 'title', type: 'text' as const }, { name: 'style', type: 'group' as const, fields: [{ name: 'color', type: 'text' as const }] }] }] },
 ]
 
 let mongo: MongoMemoryReplSet
@@ -317,6 +319,34 @@ describe('the wall on a membership', () => {
     const saved = await get(MS, mA.id)
     expect(saved.extra.inner.label).toBe('ok')
     expect(saved.profile.social.handle).toBe('h')
+  })
+
+  it('refuses a null or non-object group inside a host-added blocks row, handles other malformed blocks values without a 500, and a valid row saves', async () => {
+    const before = await get(MS, mA.id)
+    // The blocks value, the row and the group each hold null, [], 'x' and 0. Payload itself accepts or drops the first two
+    // levels (status 200, or 400 for 'x'); only a bad group is the guard's refusal, with the same 400 and reason as elsewhere.
+    const level = ['null', '[]', "'x'", '0']
+    const values: Record<string, unknown> = { null: null, '[]': [], "'x'": 'x', '0': 0 }
+    for (const k of level) {
+      const r = await rest('PATCH', `/${MS}/${mA.id}`, adminAll, { sections: values[k] })
+      expect(r.status, `blocks ${k}`).toBeLessThan(500)
+      const row = await rest('PATCH', `/${MS}/${mA.id}`, adminAll, { sections: [values[k]] })
+      expect(row.status, `row ${k}`).toBeLessThan(500)
+      const data = { sections: [{ blockType: 'card', title: 'T', style: values[k] }] }
+      const g = await rest('PATCH', `/${MS}/${mA.id}`, adminAll, data)
+      expect(g.status, `group ${k}`).toBe(400)
+      expect(JSON.stringify(g.body), `group ${k}`).toContain('style must be an object.')
+      await expect(payload.update({ collection: MS as never, id: mA.id, data: data as never })).rejects.toThrow('style must be an object.')
+    }
+    // The refused saves wrote nothing: no title or group from them, and the other fields are as they were.
+    const after = await get(MS, mA.id)
+    expect(JSON.stringify(after.sections ?? [])).not.toContain('"T"')
+    expect(after.notes).toBe(before.notes)
+    expect(after.wall).toEqual(before.wall)
+    // A valid blocks row saves, and so does a row whose group is an object.
+    await payload.update({ collection: MS as never, id: mA.id, data: { sections: [{ blockType: 'card', title: 'Hi', style: { color: 'red' } }] } as never })
+    const saved = await get(MS, mA.id)
+    expect(saved.sections[0].style.color).toBe('red')
   })
 
   it('treats wall: undefined as not sent on the Local API', async () => {
