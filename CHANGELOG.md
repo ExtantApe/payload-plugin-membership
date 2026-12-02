@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed (access rules)
+
+- A `like` or `contains` in a manager's `Where` that holds only whitespace (or zero-width characters) is refused like an empty one, since it matches nearly every row. The manager is then no manager.
+- A manager's `Where` must run on each collection it is used on (tiers, categories, memberships, payments), not only on memberships. A query that can't run on one of them, for example a field only memberships have, gives no manager rights there and a clean refusal, never a 500.
+- A save that sends `null` (or any non-object) for a group field, such as `wall: null` on a membership, is refused with a 400 instead of failing with a 500, through every route, and nothing is saved.
+
+### Tested
+
+- `test/site-routes.test.ts` (11 tests) on a two-site host: a category's `parent` from another site refused on create, update, bulk update, duplicate and a stray stored parent, over the Local API, REST and GraphQL, with row counts and the stored parent unchanged; a manager of site A refused on site B's memberships, payments, tiers and categories for read, edit, delete (single and bulk), fields and the plugin's endpoints, with no Stripe call; whitespace-only `like` and `contains`; a Where that runs only on memberships; `wall: null` over REST, GraphQL, the Local API and the wall endpoint. Not tested: real Stripe, databases other than MongoDB, and the admin screens in a browser.
+
 ## 0.4.0 (2026-11-28)
 
 ### Changed (breaking for hosts that set `scopeField`)

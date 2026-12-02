@@ -128,8 +128,9 @@ refuses to build with only one of them.
   plugin applies it through each payment's `membership`.
 - Anything else is no: `false`, `null`, `0`, `''`, `1`, `'yes'`, an array, an empty `{}` or `{ and: [] }`,
   a field with no operator, an operator Payload doesn't have or the plugin doesn't take (a typo such as
-  `equal` included), a value that would match every row (`like: ''`, `contains: ''`, `not_in: []`,
-  `all: []`), a query that doesn't run against the memberships collection (an unknown field), or an
+  `equal` included), a value that would match every row (`like` or `contains` with nothing or only whitespace, `not_in: []`,
+  `all: []`), a query that doesn't run against the memberships collection or against the tiers,
+  categories or payments it is used on (an unknown field), or an
   error thrown or rejected. The request is refused cleanly, never a 500. An empty `{}` would match
   every row, so it is a no. Return `true` to mean all. The accepted operators are `equals`,
   `not_equals`, `in`, `not_in`, `all`, `exists`, `greater_than`, `greater_than_equal`, `less_than`,
