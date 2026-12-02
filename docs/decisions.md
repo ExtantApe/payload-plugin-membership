@@ -46,3 +46,10 @@ Decided:
 - Webhooks still record payments for a row with no site, so no payment is lost; the host gives such rows a site or cancels them (README upgrade steps).
 - Hook records carry `scope`, so perks can follow the site.
 - Single-site hosts are unchanged. This is breaking for multi-site hosts, so it belongs in a minor version (0.4.0).
+
+## 2026-12-02: a manager's Where is judged on each collection, and a group is an object
+
+- Owner decision: a failure to validate a manager's `Where` means no. The query now has to run on every collection it is used on, as well as on memberships.
+- A `like` or `contains` with only whitespace counts as empty.
+- `null` (or any non-object) for a group field is refused with a 400 before Payload's field hooks run, for every caller. This covers groups inside groups, in named tabs and in array rows. `undefined` counts as not sent.
+- The parent rule for categories was already judged on the final value in 0.4.0. The new tests hold it on every route (REST, GraphQL, Local API, bulk, duplicate), and show a manager of one site never receives another site's parent or its Stripe product.

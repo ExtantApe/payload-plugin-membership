@@ -74,12 +74,12 @@ type Via = (w: Where) => Where
  * (`via` rewrites it for a collection that holds the rows indirectly), anything else is no. A new
  * row (`create`) must match the query in its own data.
  */
-function scopedManager(o: ResolvedMembership, via: Via = (w) => w, collection?: string) {
+function scopedManager(o: ResolvedMembership, via: Via = (w) => w, collection?: string, target: string | undefined = collection) {
   // An update by a limited manager must leave the row inside their query: the existing row with the
   // incoming data merged over it is matched in memory, so a row can't be moved out of scope or into
   // another site. Nothing to check unless the data touches a field the query names.
   const update: Access = async ({ req, id, data }) => {
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, target ? { collection: target, via } : undefined)
     if (scope === true) return true
     if (!scope) return false
     const where = via(scope)
@@ -97,11 +97,11 @@ function scopedManager(o: ResolvedMembership, via: Via = (w) => w, collection?: 
   const rows =
     (): Access =>
     async ({ req }) => {
-      const scope = await managerScope(o, req)
+      const scope = await managerScope(o, req, target ? { collection: target, via } : undefined)
       return scope === true ? true : scope ? via(scope) : false
     }
   const create: Access = async ({ req, data }) => {
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, target ? { collection: target, via } : undefined)
     return scope === true || (scope !== null && matchesWhere(scope, data))
   }
   return { create, update: collection ? update : rows(), remove: rows() }
@@ -113,11 +113,11 @@ function referencedFields(where: Where): string[] {
 }
 
 /** Managers read what `canManage` reaches and members their own rows; anyone else gets nothing. */
-function ownOrScoped(o: ResolvedMembership, via: Via = (w) => w): Access {
+function ownOrScoped(o: ResolvedMembership, via: Via = (w) => w, target?: string): Access {
   return async ({ req }) => {
     if (!req.user) return false
     const own = { user: { equals: req.user.id } } satisfies Where
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, target ? { collection: target, via } : undefined)
     if (scope === true) return true
     return scope ? ({ or: [via(scope), own] } satisfies Where) : own
   }
@@ -210,7 +210,7 @@ function everyLocaleInScope(o: ResolvedMembership, target: string): FieldHook {
     if (originalDoc && typeof originalDoc === 'object' && unchecked.has(originalDoc)) return value
     const codes = localeCodes(req)
     if (!('localized' in field && field.localized) || !codes.length) return value
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, { collection: target })
     if (scope === true || !scope) return value // no scope at all is refused by access
     const existing = ((siblingDocWithLocales as Record<string, unknown> | undefined)?.[(field as { name: string }).name] ?? {}) as Record<string, unknown>
     const sentAll = perLocale(value, req)
@@ -234,7 +234,7 @@ function publicRead(o: ResolvedMembership, slug: string): Access {
     const versions = req.payload.collections[slug as CollectionSlug]?.config.versions
     if (!(versions && typeof versions === 'object' && versions.drafts)) return true
     const published: Where = { or: [{ _status: { equals: 'published' } }, { _status: { exists: false } }] }
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, { collection: slug })
     if (scope === true) return true
     return scope ? { or: [published, scope] } : published
   }
@@ -243,7 +243,7 @@ function publicRead(o: ResolvedMembership, slug: string): Access {
 /** Field access for managers: judged on the particular row, never on a bare yes. */
 function managerFieldOn(o: ResolvedMembership, collection: string): FieldAccess {
   return async ({ req, id, doc, data }) => {
-    const scope = await managerScope(o, req)
+    const scope = await managerScope(o, req, { collection })
     if (scope === true) return true
     if (!scope) return false
     const rowId = id ?? (doc as { id?: unknown } | undefined)?.id
@@ -325,7 +325,7 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
   const { update, remove } = scopedManager(o, undefined, o.memberships)
   const managerField = managerFieldOn(o, o.memberships)
   // A manager reads what `canManage` reaches; members read their own (the plugin's own query, never the site's answer).
-  const ownOrManager = ownOrScoped(o)
+  const ownOrManager = ownOrScoped(o, undefined, o.memberships)
   const nobody = () => false
   return {
     slug: o.memberships,
@@ -333,7 +333,7 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
     admin: {
       useAsTitle: 'label',
       defaultColumns: ['label', 'kind', 'amount', 'interval', 'status', 'currentPeriodEnd'],
-      description: 'Members’ subscriptions. Created and updated by checkout and Stripe; edit the wall name or notes here.',
+      description: 'Members’ subscriptions. Created and updated by checkout and Stripe; edit the staff notes here. Managers can hide a wall entry through the wall endpoint.',
     },
     // Created by checkout and updated by Stripe webhooks; members manage theirs through the plugin's endpoints.
     access: { read: ownOrManager, readVersions: managersReadVersions(o, o.memberships), create: nobody, update, delete: remove },
@@ -433,8 +433,8 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
 }
 
 export function paymentsCollection(o: ResolvedMembership): CollectionConfig {
-  const { remove } = scopedManager(o, viaMembership)
-  const ownOrManager = ownOrScoped(o, viaMembership)
+  const { remove } = scopedManager(o, viaMembership, undefined, o.payments)
+  const ownOrManager = ownOrScoped(o, viaMembership, o.payments)
   return {
     slug: o.payments,
     labels: { singular: 'Membership payment', plural: 'Membership payments' },

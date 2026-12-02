@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-02: manager Where on every collection, null groups
+
+Suite: 161 tests in 11 files after; `test/site-routes.test.ts` has 13 tests.
+
+Covered: a manager of one site refused on another site's rows on every route; whitespace-only `like` and `contains`; a Where that runs only on memberships; `wall: null` on four routes; a null or non-object in a group inside a group and in a named-tab group, over REST and the Local API, with the row unchanged and an object still saving; `wall: undefined` treated as not sent.
+
+Gaps skipped: groups inside blocks aren't refused by the null check (blocks rows carry their own keys, and the bad-key scan still covers them). The admin form's read-only `show` box for managers needs a browser; the README says to hide through the wall endpoint. A leftover debug line was removed from the test file.
+
 ## 2026-11-28: sites with `scopeField`
 
 Suite: 131 tests in 9 files before, 148 in 10 after.

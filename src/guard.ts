@@ -78,6 +78,24 @@ function checkFieldValue(field: FieldLike, v: unknown, req: PayloadRequest, dept
   refuseBadKeys(v, null, req, depth)
 }
 
+// A group is an object. Payload's field hooks read inside it before any access rule runs, so a null
+// (or any non-object) for a group, `wall: null` on a membership for one, would end as a 500. It is a
+// clean 400 instead, for every caller, and nothing is saved.
+function refuseNullGroups(data: unknown, fields: Field[] | undefined): void {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return
+  for (const [name, f] of named(fields)) {
+    if (!(name in data)) continue
+    const v = (data as Record<string, unknown>)[name]
+    if (v === undefined) continue // undefined means not sent
+    if (f.type === 'group') {
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new APIError(`${name} must be an object.`, 400, undefined, true)
+      refuseNullGroups(v, f.fields)
+    } else if (f.type === 'array' && Array.isArray(v)) {
+      for (const row of v) refuseNullGroups(row, f.fields)
+    }
+  }
+}
+
 /**
  * Added at the front of the collection's `beforeOperation` hooks after the host's overrides, so it
  * sees the data as the request sent it, ahead of the collection's other hooks. A plugin that runs
@@ -95,6 +113,7 @@ export function writeGuard(o: ResolvedMembership): CollectionBeforeOperationHook
     // passes a request body straight to it gets the same check.
     if (operation === 'create' || operation === 'update') {
       refuseBadKeys(a.data, collection.fields, req)
+      refuseNullGroups(a.data, collection.fields)
       return args
     }
     if (operation === 'restoreVersion' && !overrideAccess) {
