@@ -19,7 +19,8 @@ const isPlain = (v: unknown): v is Record<string, unknown> => {
 
 const scalar = (v: unknown) => v === null || ['string', 'number', 'boolean'].includes(typeof v)
 const scalars = (v: unknown, minimum: number) => Array.isArray(v) && v.length >= minimum && v.every(scalar)
-const nonEmptyText = (v: unknown) => typeof v === 'string' && v.length > 0
+// Whitespace and zero-width characters alone would match nearly every row, so they don't count as text.
+const nonEmptyText = (v: unknown) => typeof v === 'string' && /[^\s\u200b-\u200d\u2060\ufeff]/.test(v)
 const number = (v: unknown) => typeof v === 'number' || typeof v === 'string'
 
 /**
@@ -68,24 +69,35 @@ export function usableWhere(w: unknown, depth = 0): w is Where {
  */
 export type ManagerScope = true | Where | null
 
-export async function managerScope(o: Pick<ResolvedMembership, 'canManage' | 'memberships'>, req: PayloadRequest): Promise<ManagerScope> {
+export async function managerScope(
+  o: Pick<ResolvedMembership, 'canManage' | 'memberships'>,
+  req: PayloadRequest,
+  on?: { collection: string; via?: (w: Where) => Where },
+): Promise<ManagerScope> {
   if (!req.user) return null
   try {
     const answer: unknown = await o.canManage({ req })
     if (answer === true) return true
     if (!usableWhere(answer)) return null
+    // The query must run on the memberships collection and on the collection it is used on (a field
+    // that only memberships have can't be queried on tiers or categories), or the answer is no.
     const checked = ((req.context as Record<string, unknown>).membershipWhereChecked ??= new Map<string, boolean>()) as Map<string, boolean>
-    const key = JSON.stringify(answer)
-    let ok = checked.get(key)
-    if (ok === undefined) {
-      try {
-        await req.payload.count({ collection: o.memberships as CollectionSlug, where: answer, overrideAccess: true, req })
-        ok = true
-      } catch {
-        ok = false
+    const runsOn = async (collection: string, where: Where) => {
+      const key = `${collection}:${JSON.stringify(where)}`
+      let ok = checked.get(key)
+      if (ok === undefined) {
+        try {
+          await req.payload.count({ collection: collection as CollectionSlug, where, overrideAccess: true, req })
+          ok = true
+        } catch {
+          ok = false
+        }
+        checked.set(key, ok)
       }
-      checked.set(key, ok)
+      return ok
     }
+    let ok = await runsOn(o.memberships, answer)
+    if (ok && on && on.collection !== o.memberships) ok = await runsOn(on.collection, on.via ? on.via(answer) : answer)
     return ok ? answer : null
   } catch {
     return null
@@ -163,7 +175,7 @@ export async function managerReaches(
   id: unknown,
   via: (w: Where) => Where = (w) => w,
 ): Promise<boolean> {
-  const scope = await managerScope(o, req)
+  const scope = await managerScope(o, req, { collection, via })
   if (scope === true) return true
   if (!scope || id == null || id === '') return false
   const cache = ((req.context as Record<string, unknown>).membershipReach ??= new Map<string, boolean>()) as Map<string, boolean>

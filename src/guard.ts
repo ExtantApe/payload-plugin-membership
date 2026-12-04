@@ -78,6 +78,32 @@ function checkFieldValue(field: FieldLike, v: unknown, req: PayloadRequest, dept
   refuseBadKeys(v, null, req, depth)
 }
 
+// A group is an object. Payload's field hooks read inside it before any access rule runs, so a null
+// (or any non-object) for a group, `wall: null` on a membership for one, would end as a 500. It is a
+// clean 400 instead, for every caller, and nothing is saved.
+function refuseNullGroups(data: unknown, fields: Field[] | undefined, req: PayloadRequest): void {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return
+  for (const [name, f] of named(fields)) {
+    if (!(name in data)) continue
+    const v = (data as Record<string, unknown>)[name]
+    if (v === undefined) continue // undefined means not sent
+    if (f.type === 'group') {
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new APIError(`${name} must be an object.`, 400, undefined, true)
+      refuseNullGroups(v, f.fields, req)
+    } else if (f.type === 'array' && Array.isArray(v)) {
+      for (const row of v) refuseNullGroups(row, f.fields, req)
+    } else if (f.type === 'blocks' && Array.isArray(v)) {
+      // A block row is checked against the block its blockType names, whether the host listed the block here or by reference.
+      const blocks = [...(f.blocks ?? []), ...(f.blockReferences ?? []).map((b) => (typeof b === 'string' ? req.payload.config.blocks?.find((x) => x.slug === b) : b))]
+      for (const row of v) {
+        const type = row && typeof row === 'object' ? (row as { blockType?: unknown }).blockType : undefined
+        const block = blocks.find((b) => b && b.slug === type)
+        if (block) refuseNullGroups(row, block.fields, req)
+      }
+    }
+  }
+}
+
 /**
  * Added at the front of the collection's `beforeOperation` hooks after the host's overrides, so it
  * sees the data as the request sent it, ahead of the collection's other hooks. A plugin that runs
@@ -95,6 +121,7 @@ export function writeGuard(o: ResolvedMembership): CollectionBeforeOperationHook
     // passes a request body straight to it gets the same check.
     if (operation === 'create' || operation === 'update') {
       refuseBadKeys(a.data, collection.fields, req)
+      refuseNullGroups(a.data, collection.fields, req)
       return args
     }
     if (operation === 'restoreVersion' && !overrideAccess) {

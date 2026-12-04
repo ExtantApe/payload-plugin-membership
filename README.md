@@ -128,8 +128,9 @@ refuses to build with only one of them.
   plugin applies it through each payment's `membership`.
 - Anything else is no: `false`, `null`, `0`, `''`, `1`, `'yes'`, an array, an empty `{}` or `{ and: [] }`,
   a field with no operator, an operator Payload doesn't have or the plugin doesn't take (a typo such as
-  `equal` included), a value that would match every row (`like: ''`, `contains: ''`, `not_in: []`,
-  `all: []`), a query that doesn't run against the memberships collection (an unknown field), or an
+  `equal` included), a value that would match every row (`like` or `contains` with nothing or only whitespace, `not_in: []`,
+  `all: []`), a query that doesn't run against the memberships collection or against the tiers,
+  categories or payments it is used on (an unknown field), or an
   error thrown or rejected. The request is refused cleanly, never a 500. An empty `{}` would match
   every row, so it is a no. Return `true` to mean all. The accepted operators are `equals`,
   `not_equals`, `in`, `not_in`, `all`, `exists`, `greater_than`, `greater_than_equal`, `less_than`,
@@ -177,7 +178,9 @@ request). Managers keep `cancel`. (Decided 2026-11-23.)
 This is enforced in field access too, not just in the endpoints, so editing a membership through
 Payload's own REST, GraphQL or admin can't get around it. A manager can't write a membership's `user`,
 `kind`, `status`, `interval`, `tier`, `pledges`, `amount`, `currency`, `label`, the period dates or the
-`stripe` group, or `wall.name`, and can only set `wall.show` to `false`. Only `notes` is theirs to edit.
+`stripe` group, or `wall.name`, and can only set `wall.show` to `false`. Only `notes` is theirs to edit. In the admin form the `show` box is read-only for a manager, because
+field access can't know at display time that the new value is `false`. A manager hides a wall entry
+through the wall endpoint (`POST /api/memberships/:id/wall` with `show: false`), or through REST or the Local API.
 Server code that writes with `overrideAccess` (checkout, Stripe events) is unchanged. A manager can
 set a category's `parent` only to a category in their scope. That is judged on the parent the row
 ends up with, whether the save is a create, an update, a duplicate (which keeps the original's parent
