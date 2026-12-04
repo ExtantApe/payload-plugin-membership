@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (2026-12-04)
+
+Not a security release. Host action: none.
 
 ### Fixed
 
