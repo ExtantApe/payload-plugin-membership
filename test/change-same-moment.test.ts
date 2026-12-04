@@ -324,6 +324,99 @@ describe('a change of plan whose save meets another save at the same moment', ()
     expect(won.size).toBeGreaterThan(0)
   })
 
+  it('a cancel while a change is at Stripe answers 409 with nothing sent, and the change is not undone or undoing anything', async () => {
+    const { user, id, sub } = await member()
+    const first = await whileChanging(
+      () => rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) }),
+      async () => {
+        const before = await get(id)
+        const sent = calls.length
+        const r = await rest('POST', `/${MS}/${id}/cancel`, user)
+        expect(r.status, JSON.stringify(r.body)).toBe(409)
+        expect(r.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+        expect(calls).toHaveLength(sent)
+        expect(await get(id)).toEqual(before)
+      },
+    )
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    expect(updates(sub)).toHaveLength(1)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(false)
+    expect(await get(id)).toMatchObject({ cancelAtPeriodEnd: false, ...goldPlan() })
+    expect(await held(id)).toBe(false)
+    // With the change done, the cancel goes through and stays.
+    expect((await rest('POST', `/${MS}/${id}/cancel`, user)).status).toBe(200)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
+    expect((await get(id)).cancelAtPeriodEnd).toBe(true)
+  })
+
+  it('a staff cancel while a change is at Stripe is refused the same way', async () => {
+    const { user, id, sub } = await member()
+    const first = await whileChanging(
+      () => rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) }),
+      async () => {
+        const r = await rest('POST', `/${MS}/${id}/cancel`, staff)
+        expect(r.status, JSON.stringify(r.body)).toBe(409)
+        expect(r.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+      },
+    )
+    expect(first.status).toBe(200)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(false)
+    expect((await get(id)).cancelAtPeriodEnd).toBe(false)
+    expect(await held(id)).toBe(false)
+  })
+
+  it('a change while a cancel is at Stripe answers 409 with nothing sent, and the cancel stands', async () => {
+    const { user, id, sub, friendPlan } = await member()
+    const first = await whileChanging(
+      () => rest('POST', `/${MS}/${id}/cancel`, user),
+      async () => {
+        expect(await held(id)).toBe(true)
+        const before = await get(id)
+        const sent = calls.length
+        const r = await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })
+        expect(r.status, JSON.stringify(r.body)).toBe(409)
+        expect(r.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+        expect(calls).toHaveLength(sent)
+        expect(await get(id)).toEqual(before)
+      },
+    )
+    expect(first.status, JSON.stringify(first.body)).toBe(200)
+    expect(updates(sub)).toHaveLength(1)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
+    expect(await get(id)).toMatchObject({ cancelAtPeriodEnd: true })
+    expect(planOf(await get(id))).toEqual(friendPlan)
+    expect(await held(id)).toBe(false)
+  })
+
+  it('a cancel and a change sent at the same moment: one wins, Stripe and the record agree, and a cancel that answered 200 is never undone', async () => {
+    const outcomes = new Set<string>()
+    for (let round = 0; round < 10; round++) {
+      const { user, id, sub, friendPlan } = await member()
+      const requests = [() => rest('POST', `/${MS}/${id}/cancel`, user), () => rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })]
+      if (round % 2) requests.reverse()
+      const results = await Promise.all(requests.map((r) => r()))
+      const [cancel, change] = round % 2 ? [results[1]!, results[0]!] : [results[0]!, results[1]!]
+      expect([cancel.status, change.status].sort(), JSON.stringify(results.map((r) => r.body))).toEqual([200, 409])
+      const loser = cancel.status === 409 ? cancel : change
+      expect(loser.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+      expect(updates(sub)).toHaveLength(1)
+      expect(await held(id)).toBe(false)
+      const cancelled = cancel.status === 200
+      outcomes.add(cancelled ? 'cancel' : 'change')
+      expect(subs.get(sub)!.cancel_at_period_end ?? false).toBe(cancelled)
+      // The cancel leaves the original item in place; the change swaps it for the 25.00 one.
+      expect(billed(sub)).toEqual(cancelled ? [undefined] : [2500])
+      const record = await get(id)
+      expect(record.cancelAtPeriodEnd).toBe(cancelled)
+      expect(planOf(record)).toEqual(cancelled ? friendPlan : goldPlan())
+      // Stripe's next event leaves the record as it is.
+      await subscriptionEvent(sub)
+      expect(await get(id)).toMatchObject({ cancelAtPeriodEnd: cancelled })
+      expect(subs.get(sub)!.cancel_at_period_end ?? false).toBe(cancelled)
+    }
+    expect(outcomes.size).toBeGreaterThan(0)
+  })
+
   it('a hold still running refuses a change; one past its time doesn’t block', async () => {
     const { user, id, sub, friendPlan } = await member()
     // Held, as a change in another process would hold it.
@@ -423,8 +516,9 @@ describe('a cancel whose save meets another save at the same moment', () => {
     expect(updates(sub)[0]!.key).toBeUndefined()
     expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
     const after = await get(id)
-    expect(after).toEqual(committed)
+    expect(stored(after)).toEqual(stored(committed))
     expect(after.cancelAtPeriodEnd).not.toBe(true)
+    expect(await held(id)).toBe(false)
     await subscriptionEvent(sub)
     const synced = await get(id)
     expect(synced).toMatchObject({ cancelAtPeriodEnd: true, status: 'active', notes: 'Note during the cancel' })
@@ -439,8 +533,9 @@ describe('a cancel whose save meets another save at the same moment', () => {
     const { answer, committed } = await clash(id, () => rest('POST', `/${MS}/${id}/cancel`, user), () => subscriptionEvent(sub))
     expect(committed.cancelAtPeriodEnd).toBe(true)
     expect(answer.status, JSON.stringify(answer.body)).toBe(409)
-    expect(await get(id)).toEqual(committed)
+    expect(stored(await get(id))).toEqual(stored(committed))
     expect(updates(sub)).toHaveLength(1)
+    expect(await held(id)).toBe(false)
   })
 })
 

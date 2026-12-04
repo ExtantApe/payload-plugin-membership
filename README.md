@@ -105,12 +105,19 @@ same change sent to Stripe twice is one change there. `cancel` sends no key: ask
 harm. `changeMembership` and `cancelMembership` throw the same 409 to server code. The clash is
 logged at error level with the membership's id.
 
-One change of plan runs at a time for a membership. `change` holds the membership before it calls
-Stripe and gives it back when it is done. A second change sent meanwhile answers 409 with
+One change of plan or cancel runs at a time for a membership. `change` and `cancel` (staff cancel
+included, it is the same endpoint) hold the membership before they call Stripe and give it back when
+they are done. A second change or cancel sent meanwhile answers 409 with
 `Another change to this membership is in progress. Try again in a moment.` Nothing is sent to Stripe
-for it and nothing is stored, so it is safe to send again. The hold lasts two minutes at most, so a
-process that stops halfway can't leave a membership stuck. It lives in a hidden `changingUntil` field
-that only the plugin writes. `cancel` doesn't take the hold.
+for it and nothing is stored, so it is safe to send again. This also means a cancel can't be undone
+by a change that was already at Stripe. The hold lasts two minutes at most, so a process that stops
+halfway can't leave a membership stuck. It lives in a hidden `changingUntil` field that only the
+plugin writes. It shows up in the GraphQL types, reads return null, and `where`, `sort` and
+`select` on it are refused.
+
+The hold is atomic on MongoDB, where it is tested. On Postgres and SQLite it has not been run:
+`updateOne` with a `where` may be a read followed by a write there, so two claims could both win. The
+`changingUntil` field also needs a migration on those adapters, or changes will fail.
 
 On `customer.subscription.updated` the webhook reads the subscription from Stripe and takes the
 status, `cancelAtPeriodEnd`, the period end and the plan from what Stripe holds at that moment. The

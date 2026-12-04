@@ -2,6 +2,18 @@
 
 Newest first.
 
+## 2026-12-04: a cancel and a change of plan at the same moment
+
+Suite: 196 tests in 13 files before, 200 in 13 after. The full suite and the new race tests passed three times in a row.
+
+Promises: a cancel that answered 200 is never undone by a change of plan; a cancel and a change at the same moment give exactly one winner and one 409, with nothing sent to Stripe for the loser; Stripe and the record always agree afterward; the hold is given back every time.
+
+Covered by `test/change-same-moment.test.ts`: a cancel sent while a change is held inside its call to Stripe, by the member and by staff, answers 409 with no Stripe call and the record equal to what it was, and the change then finishes with Stripe and the record both not cancelling; a change sent while a cancel is held at Stripe answers 409, and the cancel stands in Stripe and on the record; ten parallel rounds of one cancel and one change, in both send orders, check one 200 and one 409, one Stripe update, the billed item, the record, the hold and the state after the next subscription event. The two cancel clash tests also check that the hold is given back. All four new tests fail on the code before the cancel took the hold: both requests answered 200 and the cancel was undone.
+
+Gaps added: the clash tests compared the record to one read while the hold was still set, so they now compare without the hold and the update time.
+
+Gaps skipped: the hold on Postgres and SQLite, a Stripe call that outlasts the hold, and real Stripe. All three remain out of reach here.
+
 ## 2026-12-04: one change of plan at a time, and what a subscription event may write
 
 Suite: 189 tests in 13 files before, 196 in 13 after. The full suite passed three times in a row.

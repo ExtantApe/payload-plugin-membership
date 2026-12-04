@@ -215,7 +215,7 @@ async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, live
 /** What a member is told when Stripe took the change and the membership's own save lost to another save made at the same moment. */
 export const WENT_THROUGH_MESSAGE = 'Your change went through with Stripe. Your membership will update shortly.'
 
-/** How long a change of plan may hold a membership. Past this, a claim left by a process that stopped no longer blocks. */
+/** How long a change of plan or a cancel may hold a membership. Past this, a claim left by a process that stopped no longer blocks. */
 export const CHANGE_HOLD_MS = 2 * 60 * 1000
 export const CHANGE_IN_PROGRESS_MESSAGE = 'Another change to this membership is in progress. Try again in a moment.'
 
@@ -301,13 +301,23 @@ async function changeClaimed(payload: Payload, o: ResolvedMembership, stripe: St
   return saveAfterStripe(payload, o, m.id, { kind, tier: tier ? tier.id : null, pledges, amount: plan.amount, cancelAtPeriodEnd: false, label: labelOf(typeof m.user === 'object' ? m.user : { email: '' }, kind, tier, lines) })
 }
 
-/** Cancels at the end of the paid period (the member keeps their perks until then). */
+/** Cancels at the end of the paid period (the member keeps their perks until then). Takes the same hold as a change of plan. */
 export async function cancelMembership(payload: Payload, membershipId: string): Promise<Doc> {
   const o = membershipOf(payload)
   const m = (await payload.findByID({ collection: o.memberships as CollectionSlug, id: membershipId, depth: 0, overrideAccess: true })) as Doc
   if (!m.stripe?.subscription) throw new APIError('This membership has no subscription to cancel.', 409, undefined, true)
-  await stripeOf(o).subscriptions.update(m.stripe.subscription, { cancel_at_period_end: true })
-  return saveAfterStripe(payload, o, m.id, { cancelAtPeriodEnd: true })
+  const stripe = stripeOf(o)
+  // A cancel takes the same hold as a change of plan. Without it, a change already at Stripe would
+  // send cancel_at_period_end: false after the cancel and quietly undo it. The loser gets a 409
+  // before anything reaches Stripe.
+  const claim = await claimForChange(payload, o, m.id)
+  if (!claim) throw new APIError(CHANGE_IN_PROGRESS_MESSAGE, 409, undefined, true)
+  try {
+    await stripe.subscriptions.update(m.stripe.subscription, { cancel_at_period_end: true })
+    return await saveAfterStripe(payload, o, m.id, { cancelAtPeriodEnd: true })
+  } finally {
+    await releaseChange(payload, o, m.id, claim)
+  }
 }
 
 /** Stripe's customer portal (payment method, invoices, cancel). */
