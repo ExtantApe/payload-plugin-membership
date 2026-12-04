@@ -59,11 +59,17 @@ async function ownMembership(req: PayloadRequest, { memberOnly = false } = {}) {
 /**
  * The membership as this request's user may read it: what `GET /:id` would answer. The save behind
  * `change` and `cancel` runs with full access, so its document is never sent. A row the user can't
- * read comes back as its id alone.
+ * read comes back as its id alone. The change is already made when this runs, so a read that throws
+ * (the host's access function broke) also comes back as the id alone: a 500 would say the change failed.
  */
 async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
-  const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
-  return found ?? { id: saved.id }
+  try {
+    const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
+    return found ?? { id: saved.id }
+  } catch (err) {
+    req.payload.logger.error({ err, membership: String(saved.id) }, 'Re-reading a membership for the answer failed; answering with its id')
+    return { id: saved.id }
+  }
 }
 
 /** POST /api/<memberships>/checkout { tier? | pledges?, interval, wall?, successPath?, cancelPath? } → { url } */

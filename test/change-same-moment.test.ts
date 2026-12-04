@@ -23,6 +23,9 @@ const { stripe, calls, subs, event, hooks } = fakeStripe()
 /** Makes the next membership save by server code fail with this error. */
 let failNext: Error | null = null
 
+// While true, the host's read access throws for a read of one record by id (the re-read behind the answer), and only then.
+let readThrows = false
+
 /** One pause, for the next save in a transaction by `who` (a user id, or `server` for a save with no user). */
 let gate: { who: string; reached: () => void; release: Promise<void> } | null = null
 function armPause(who: string) {
@@ -108,6 +111,13 @@ beforeAll(async () => {
           overrides: {
             memberships: (c) => ({
               ...c,
+              access: {
+                ...c.access,
+                read: (args) => {
+                  if (readThrows && (args as Doc).id !== undefined) throw new Error('The host read access broke')
+                  return c.access!.read!(args)
+                },
+              },
               hooks: {
                 ...c.hooks,
                 beforeValidate: [
@@ -687,6 +697,33 @@ describe('what change and cancel answer with', () => {
       const read = await rest('GET', `/${MS}/${id}`, user)
       expect(read.status).toBe(200)
       expect(body).toEqual(read.body)
+    })
+  }
+
+  for (const action of ['cancel', 'change'] as const) {
+    it(`${action}: a read access that throws on the re-read still answers 200 with just the id, after Stripe and the record changed, with no hold left`, async () => {
+      const { user, id, sub, friendPlan } = await member()
+      const before = updates(sub).length
+      readThrows = true
+      let res: { status: number; body: Doc }
+      try {
+        res = await rest('POST', `/${MS}/${id}/${action}`, user, action === 'change' ? { tier: String(gold.id) } : undefined)
+      } finally {
+        readThrows = false
+      }
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      expect(res.body).toEqual({ membership: { id } })
+      expect(updates(sub)).toHaveLength(before + 1)
+      const after = await get(id)
+      if (action === 'cancel') {
+        expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
+        expect(after.cancelAtPeriodEnd).toBe(true)
+      } else {
+        expect(planOf(after)).toEqual(goldPlan())
+        expect(planOf(after)).not.toEqual(friendPlan)
+      }
+      expect(await held(id)).toBe(false)
+      expect(after.changingUntil ?? null).toBeNull()
     })
   }
 

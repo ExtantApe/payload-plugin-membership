@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: none.**
+
+### Fixed
+
+- `change` and `cancel` answered 500 when the host's read access threw while the answer was being built, although Stripe and the membership had already changed. They now answer 200 with `{ "membership": { "id" } }`, the same as when the membership can't be read. The throw is logged at error level with the membership's id. Failures before the change are passed on as before, and the hold is still given back.
+
+### Tested
+
+- `change` and `cancel` with a read access that throws on the re-read: 200, body exactly the id, Stripe changed once, the record changed, no hold left. Not tested: GraphQL, Postgres and SQLite.
+
 ## 0.5.3 (2026-12-04)
 
 **Security release: no. Host action: none.** A host that passes its own `stripe` client gets a third argument (`{ idempotencyKey }`) on `subscriptions.update`, which Stripe's own client accepts.
