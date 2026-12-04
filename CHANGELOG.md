@@ -6,11 +6,11 @@
 
 ### Fixed
 
-- `change` and `cancel` answered 500 when the host's read access threw while the answer was being built, although Stripe and the membership had already changed. They now answer 200 with `{ "membership": { "id" } }`, the same as when the membership can't be read. The throw is logged at error level with the membership's id. Failures before the change are passed on as before, and the hold is still given back.
+- `change` and `cancel` answered 500 when the host's read access threw while the answer was being built, although Stripe and the membership had already changed. They now answer 200 with `{ "membership": { "id" } }`, the same as when the membership can't be read. The throw is logged at error level with the membership's id and the error's name only, never the error itself. Failures before the change are passed on as before, and the hold is still given back.
 
 ### Tested
 
-- `change` and `cancel` with a read access that throws on the re-read: 200, body exactly the id, Stripe changed once, the record changed, no hold left. Not tested: GraphQL, Postgres and SQLite.
+- `change` and `cancel` with a read access that throws on the re-read: 200, body exactly the id, Stripe changed once, the record changed, no hold left, and the log line has the id and the error's name but not its message. The suite is 207 tests. Not tested: GraphQL, Postgres and SQLite.
 
 ## 0.5.3 (2026-12-04)
 
