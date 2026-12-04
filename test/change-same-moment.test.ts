@@ -704,6 +704,7 @@ describe('what change and cancel answer with', () => {
     it(`${action}: a read access that throws on the re-read still answers 200 with just the id, after Stripe and the record changed, with no hold left`, async () => {
       const { user, id, sub, friendPlan } = await member()
       const before = updates(sub).length
+      const logged = vi.spyOn(payload.logger, 'error')
       readThrows = true
       let res: { status: number; body: Doc }
       try {
@@ -711,6 +712,13 @@ describe('what change and cancel answer with', () => {
       } finally {
         readThrows = false
       }
+      // Only the error's name and the membership id are logged, never the error itself.
+      const lines = logged.mock.calls.map((c) => JSON.stringify(c)).filter((c) => c.includes('re-reading'))
+      logged.mockRestore()
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(`re-reading ${id}`)
+      expect(lines[0]).toContain('(Error)')
+      expect(lines[0]).not.toContain('The host read access broke')
       expect(res.status, JSON.stringify(res.body)).toBe(200)
       expect(res.body).toEqual({ membership: { id } })
       expect(updates(sub)).toHaveLength(before + 1)

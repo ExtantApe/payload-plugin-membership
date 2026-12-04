@@ -9,6 +9,7 @@ Newest first.
 | Promise | Test |
 |---|---|
 | When the host's read access throws while the answer is built, `change` and `cancel` answer 200 with only the id, Stripe and the record are changed, and no hold is left | `change-same-moment > what change and cancel answer with > cancel/change: a read access that throws on the re-read…` |
+| That throw is logged once with the membership id and the error's name, never the error's message | same tests (added later the same day; both fail with the old log line) |
 
 ### Gaps added
 

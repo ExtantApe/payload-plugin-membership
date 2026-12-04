@@ -67,7 +67,7 @@ async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
     const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
     return found ?? { id: saved.id }
   } catch (err) {
-    req.payload.logger.error({ err, membership: String(saved.id) }, 'Re-reading a membership for the answer failed; answering with its id')
+    req.payload.logger.error(`Membership: re-reading ${String(saved.id)} for the answer failed (${err instanceof Error ? err.name : typeof err}); answering with its id`)
     return { id: saved.id }
   }
 }
