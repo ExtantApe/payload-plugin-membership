@@ -90,6 +90,21 @@ saves of a single record only: Payload's own REST routes by id for the plugin's 
 and the wall endpoint. A bulk PATCH (one with a `where`) that meets a conflict still answers 500,
 with nothing of it stored. GraphQL and the Local API pass on the database's error as before.
 
+`change` and `cancel` call Stripe first and save the membership after. If that save loses to another
+save made at the same moment, Stripe has already taken the change, so they answer 409 with
+`Your change went through with Stripe. Your membership will update shortly.` Don't send it again.
+Nothing of the lost save is stored, and the membership catches up when Stripe's
+`customer.subscription.updated` event arrives. For that, `change` writes the new plan (tier or
+pledges, and the amount) into the subscription's metadata under `membershipPlan`, in the same Stripe
+call, and the webhook reads it from the subscription as Stripe holds it at that moment. Once a
+subscription carries a plan there, that plan is what the membership follows, so change plans through
+`change` or `changeMembership`. A plan that names a tier or category that no longer exists, or one
+from another site, is left out and the membership keeps what it has. `change` also sends Stripe an
+idempotency key made from the membership, the new plan and the subscription's current items, so the
+same change sent twice at once is one change to Stripe. `cancel` sends no key: asking twice does no
+harm. `changeMembership` and `cancelMembership` throw the same 409 to server code. The clash is
+logged at error level with the membership's id.
+
 ## Options
 
 | Option | Default | |

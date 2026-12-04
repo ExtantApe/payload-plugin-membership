@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2026-12-04: a change of plan or a cancel that meets another save
+
+Suite: 177 tests in 12 files before, 189 in 13 after. The full suite passed three times in a row.
+
+Promises: after Stripe has taken a change of plan or a cancel, a save that loses to another save answers 409 and stores nothing; Stripe is changed once; the membership catches up from the subscription; the same change sent twice is one change to Stripe.
+
+Covered by `test/change-same-moment.test.ts`, each with a real overlap made by pausing the save inside its transaction: a clash on a change of plan and on a cancel, checking the status, the message, the single Stripe update and the record compared whole with what the other save left; the webhook arriving after the clash and during it; a pledge to 20 categories, for the plan split across metadata values; a double submit held until both requests have read the subscription, for the shared idempotency key; separate keys for other changes; a failure that is no clash staying a 500; an older event delivered late; fourteen plans that must be left out, each with the plan unchanged and the status still taken; a subscription with no plan.
+
+Gaps added: the fake Stripe now swaps subscription items, merges metadata and replays an idempotency key, so the tests above can count what Stripe applied.
+
+Also covered, in `test/site-scope.test.ts`: on a two-site host the webhook leaves out a plan whose tier is on another site or on none, and takes one on the membership's own site.
+
+Gaps skipped: two different changes at the same moment aren't covered. Real Stripe and other databases are out of reach here.
+
 ## 2026-12-04: the conflict check, bulk edits, and hiding on a row with no site
 
 Suite: 174 tests in 12 files after the merge with 0.5.1, 177 after this change. The full suite passed three times in a row.

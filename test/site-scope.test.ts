@@ -212,6 +212,28 @@ describe('changing a membership', () => {
     expect([String(changed.body.membership.tier?.id ?? changed.body.membership.tier), changed.body.membership.amount]).toEqual([String(freshTierA.id), 1500])
     await changeMembership(payload, String(mA.id), { tier: String(tierA.id) })
   })
+
+  it('the webhook takes a plan from the subscription only when its tier is on the membership’s own site', async () => {
+    const before = await get('memberships', mA.id)
+    const live = structuredClone(subs.get('sub_a')!)
+    try {
+      for (const other of [tierB, tierNoSite]) {
+        subs.set('sub_a', { ...live, metadata: { ...live.metadata, membershipPlan: JSON.stringify({ k: 'tier', t: String(other.id), p: [], a: other.monthly }) } })
+        const r = await rest('POST', '/memberships/stripe-webhook', null, { signed: true, body: event('customer.subscription.updated', subs.get('sub_a')!) })
+        expect([r.status, r.body.result]).toEqual([200, 'handled'])
+        const after = await get('memberships', mA.id)
+        expect([String(after.tier), after.amount, after.label, after.site]).toEqual([String(before.tier), before.amount, before.label, 'a'])
+      }
+      // A tier of the membership's own site is taken.
+      subs.set('sub_a', { ...live, metadata: { ...live.metadata, membershipPlan: JSON.stringify({ k: 'tier', t: String(freshTierA.id), p: [], a: 1500 }) } })
+      await rest('POST', '/memberships/stripe-webhook', null, { signed: true, body: event('customer.subscription.updated', subs.get('sub_a')!) })
+      expect([String((await get('memberships', mA.id)).tier), (await get('memberships', mA.id)).amount]).toEqual([String(freshTierA.id), 1500])
+    } finally {
+      subs.set('sub_a', live)
+      await rest('POST', '/memberships/stripe-webhook', null, { signed: true, body: event('customer.subscription.updated', live) })
+    }
+    expect([String((await get('memberships', mA.id)).tier), (await get('memberships', mA.id)).amount]).toEqual([String(before.tier), before.amount])
+  })
 })
 
 describe('reading memberships', () => {

@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Host action: none. A host that passes its own `stripe` client gets a third argument (`{ idempotencyKey }`) on `subscriptions.update`, which Stripe's own client accepts.
+
+### Fixed
+
+- `change` and `cancel` no longer answer 500 when their save meets another save to the same membership at the same moment. Both call Stripe before they save, so at that point Stripe has taken the change. They now answer 409 with `Your change went through with Stripe. Your membership will update shortly.` Nothing of the lost save is stored. `changeMembership` and `cancelMembership` throw the same 409. The clash is logged at error level with the membership's id. Any other failure of the save is passed on as before.
+- The membership then catches up from Stripe. `change` writes the new plan (kind, tier id, pledge amounts and the amount) into the subscription's metadata under `membershipPlan` in the same Stripe call, split across `membershipPlan1` and so on when it is longer than 500 characters. On `customer.subscription.updated` the webhook brings that plan into the membership, with its label, when the two differ. It reads the plan from the subscription as Stripe holds it at that moment, so an older event delivered late doesn't bring an older plan back. A plan that isn't in the shape the plugin writes, or that names a tier or category that is gone or belongs to another site, is left out, and the status and dates are still taken. `cancelAtPeriodEnd` was already taken from that event.
+- `change` sends Stripe an idempotency key made from the membership id, the new plan and the subscription's current item ids. The same change sent twice against the same items is one change to Stripe. `cancel` sends no key.
+
+### Changed
+
+- Once a subscription carries `membershipPlan`, the webhook makes the membership follow it. A plan field written straight to a membership by server code, without `changeMembership`, is replaced at the next subscription event. Subscriptions that have never been through `change` carry no plan and are untouched.
+- The webhook makes one more Stripe call (a subscription read) for a `customer.subscription.updated` event whose plan differs from the membership.
+
+### Tested
+
+- `test/change-same-moment.test.ts` (11 tests) on an in-memory MongoDB replica set with a fake Stripe that honors idempotency keys, through Payload's REST routing. A change of plan paused inside its transaction while a staff note commits: 409 with the message, one Stripe update with the plan and a key, the record equal to what the note left and still on the old plan, the clash logged with the membership's id, then the webhook brings in the new plan and label and keeps the note, and a second delivery changes no stored field but `updatedAt`. The same with the webhook arriving while the change is paused. The same for a pledge to 20 categories, whose plan spans several metadata values, and the extra values cleared by a later change. The same change sent twice at once, four rounds: one applied Stripe update, one replay with the same key, each answer 200 or 409, the record on the new plan. Different changes, memberships and items get different keys. A made-up failure that is no clash stays a 500 with no detail and the webhook still brings the plan in. Cancel paused the same way: 409, one Stripe update with no key, `cancelAtPeriodEnd` not set until the webhook, and the same with the webhook first. An older event delivered after a newer change leaves the newer plan. Fourteen plans the plugin wouldn't have written, or that name a missing tier or category, change no plan while the status is still taken. Without the fix the eight clash and replay tests fail.
+- `test/site-scope.test.ts`: on a two-site host the webhook leaves out a plan whose tier is on another site or on no site, with the tier, amount and label unchanged, and takes a plan whose tier is on the membership's own site.
+- The full suite (189 tests in 13 files) passed three times in a row.
+
+### Not tested
+
+- Real Stripe: its idempotency replay, its metadata limits, and the order and timing of its events. The fake stands in for all three.
+- Two different changes of plan sent at the same moment, the `change` and `cancel` endpoints under a clash on Postgres or SQLite (their conflict codes aren't recognized), and a MongoDB server outside the in-memory one.
+
 ## 0.5.2 (2026-12-04)
 
 Not a security release. Host action: none.
