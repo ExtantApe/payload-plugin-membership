@@ -420,3 +420,147 @@ describe('the wall endpoint for managers', () => {
     await payload.update({ collection: 'memberships' as never, id: mA.id, data: { wall: { show: false, name: null } } as never })
   })
 })
+
+// The admin form asks Payload what the user may edit (`/access/:id`), then saves the whole form as
+// multipart data with the document in `_payload`. These tests take both steps in-process.
+describe('the show box in the admin form', () => {
+  const wallOf = async (id: unknown) => (await get('memberships', id)).wall as Doc
+  const setWall = (id: unknown, wall: Doc) => payload.update({ collection: 'memberships' as never, id: id as string, data: { wall } as never })
+  /** What the admin form is told about the row: may it be saved at all, and is the show box open. */
+  async function form(user: Doc | null, id: unknown, unsaved?: Doc) {
+    const res = await rest('POST', `/memberships/access/${id}`, user, unsaved ? { body: unsaved } : {})
+    const yes = (v: unknown, op: string): boolean => v === true || (Boolean(v) && typeof v === 'object' && (v as Doc)[op] === true)
+    const wall = res.body.fields?.wall as Doc | true | undefined
+    const field = (name: string) => wall === true || yes((wall as Doc | undefined)?.fields?.[name], 'update')
+    return { status: res.status, save: yes(res.body.update, 'permission') || res.body.update === true, show: field('show'), name: field('name') }
+  }
+  /** The save the admin form sends. */
+  async function saveForm(user: Doc, id: unknown, doc: Doc) {
+    const body = new FormData()
+    body.set('_payload', JSON.stringify(doc))
+    if (!tokens.has(String(user.id))) tokens.set(String(user.id), (await payload.login({ collection: 'users', data: { email: user.email, password: PASSWORD } })).token!)
+    const request = new Request(`https://members.example.com/api/memberships/${id}`, { method: 'PATCH', headers: { Authorization: `JWT ${tokens.get(String(user.id))}` }, body })
+    const res = await handleEndpoints({ config: Promise.resolve(payload.config), payloadInstanceCacheKey: KEY, request } as never)
+    const text = await res.text()
+    return { status: res.status, body: (text ? JSON.parse(text) : {}) as Doc }
+  }
+
+  it('opens the box for a manager of the row while the entry is shown, and a save hides it', async () => {
+    await setWall(mA.id, { show: true, name: 'A backer' })
+    expect(await form(managerA, mA.id)).toEqual({ status: 200, save: true, show: true, name: false })
+    // Unsaved form values don't decide it: the stored row does.
+    expect((await form(managerA, mA.id, { wall: { show: false, name: 'A backer' } })).show).toBe(true)
+    const saved = await saveForm(managerA, mA.id, { wall: { show: false, name: 'Staff name' }, notes: 'hidden after a report' })
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200)
+    const after = await get('memberships', mA.id)
+    expect(after.wall).toEqual({ show: false, name: 'A backer' })
+    expect(after.notes).toBe('hidden after a report')
+    // Once hidden the box is closed to the manager, and unsaved values can't open it.
+    expect(await form(managerA, mA.id)).toEqual({ status: 200, save: true, show: false, name: false })
+    expect((await form(managerA, mA.id, { wall: { show: true, name: 'A backer' } })).show).toBe(false)
+    // A form that ticks it anyway saves the rest and leaves the entry hidden.
+    expect((await saveForm(managerA, mA.id, { wall: { show: true, name: 'A backer' }, notes: 'note a' })).status).toBe(200)
+    expect(await wallOf(mA.id)).toEqual({ show: false, name: 'A backer' })
+    expect((await get('memberships', mA.id)).notes).toBe('note a')
+  })
+
+  it('lets a manager hide over REST and the Local API, and only the member show it again', async () => {
+    await setWall(mA.id, { show: true, name: 'A backer' })
+    const hidden = await rest('PATCH', `/memberships/${mA.id}`, managerA, { body: { wall: { show: false } } })
+    expect(hidden.status, JSON.stringify(hidden.body)).toBe(200)
+    expect(await wallOf(mA.id)).toEqual({ show: false, name: 'A backer' })
+    expect((await rest('PATCH', `/memberships/${mA.id}`, managerA, { body: { wall: { show: true } } })).status).toBe(200)
+    expect(await wallOf(mA.id)).toEqual({ show: false, name: 'A backer' })
+    // The wall endpoint answers by the same check.
+    const refused = await rest('POST', `/memberships/${mA.id}/wall`, managerA, { site: 'a', body: { show: true } })
+    expect([refused.status, refused.body.error]).toEqual([403, 'Only the member can do that.'])
+    expect(await wallOf(mA.id)).toEqual({ show: false, name: 'A backer' })
+    expect((await rest('POST', `/memberships/${mA.id}/wall`, memberA, { site: 'a', body: { show: true, name: 'A backer' } })).status).toBe(200)
+    expect(await wallOf(mA.id)).toEqual({ show: true, name: 'A backer' })
+    await payload.update({ collection: 'memberships' as never, id: mA.id, data: { wall: { show: false } } as never, ...as(managerA) })
+    expect(await wallOf(mA.id)).toEqual({ show: false, name: 'A backer' })
+  })
+
+  it('refuses a manager of another site and a signed-out caller, and nothing changes', async () => {
+    await setWall(mB.id, { show: true, name: 'B backer' })
+    const before = JSON.stringify(await get('memberships', mB.id))
+    expect(await form(managerA, mB.id)).toMatchObject({ save: false, show: false, name: false })
+    expect(await form(null, mB.id)).toMatchObject({ save: false, show: false, name: false })
+    for (const send of [
+      () => rest('PATCH', `/memberships/${mB.id}`, managerA, { body: { wall: { show: false } } }),
+      () => saveForm(managerA, mB.id, { wall: { show: false, name: 'B backer' } }),
+      () => rest('PATCH', `/memberships/${mB.id}`, null, { body: { wall: { show: false } } }),
+    ]) {
+      const res = await send()
+      expect(res.status, JSON.stringify(res.body)).toBe(403)
+      expect(res.body.errors?.[0]?.message).toBe('You are not allowed to perform this action.')
+      expect(JSON.stringify(await get('memberships', mB.id))).toBe(before)
+    }
+    const viaWall = await rest('POST', `/memberships/${mB.id}/wall`, managerA, { site: 'b', body: { show: false } })
+    expect([viaWall.status, viaWall.body.error]).toEqual([404, 'Not found.'])
+    await expect(payload.update({ collection: 'memberships' as never, id: mB.id, data: { wall: { show: false } } as never, ...as(managerA) })).rejects.toThrow('You are not allowed to perform this action.')
+    expect(JSON.stringify(await get('memberships', mB.id))).toBe(before)
+    // A manager whose answer stops counting loses the box on their own site too.
+    await setWall(mA.id, { show: true, name: 'A backer' })
+    const was = answer
+    answer = () => ({})
+    try {
+      expect(await form(managerA, mA.id)).toMatchObject({ save: false, show: false })
+      const res = await saveForm(managerA, mA.id, { wall: { show: false, name: 'A backer' } })
+      expect([res.status, res.body.errors?.[0]?.message]).toEqual([403, 'You are not allowed to perform this action.'])
+      expect(await wallOf(mA.id)).toEqual({ show: true, name: 'A backer' })
+    } finally {
+      answer = was
+    }
+    await setWall(mB.id, { show: false, name: null })
+  })
+
+  it('keeps a member off someone else’s box, and off the admin save for their own', async () => {
+    await setWall(mA.id, { show: true, name: 'A backer' })
+    const before = JSON.stringify(await get('memberships', mA.id))
+    expect(await form(memberB, mA.id)).toMatchObject({ save: false, show: false, name: false })
+    for (const send of [
+      () => rest('PATCH', `/memberships/${mA.id}`, memberB, { body: { wall: { show: false } } }),
+      () => saveForm(memberB, mA.id, { wall: { show: false, name: 'Hijack' } }),
+    ]) {
+      const res = await send()
+      expect([res.status, res.body.errors?.[0]?.message]).toEqual([403, 'You are not allowed to perform this action.'])
+      expect(JSON.stringify(await get('memberships', mA.id))).toBe(before)
+    }
+    for (const site of ['a', 'b']) {
+      const res = await rest('POST', `/memberships/${mA.id}/wall`, memberB, { site, body: { show: false } })
+      expect([res.status, res.body.error], site).toEqual([404, 'Not found.'])
+    }
+    expect(JSON.stringify(await get('memberships', mA.id))).toBe(before)
+    // The member's own choice still goes through the wall endpoint: the admin save stays closed to members.
+    expect((await form(memberA, mA.id)).save).toBe(false)
+    expect((await rest('PATCH', `/memberships/${mA.id}`, memberA, { body: { wall: { show: false } } })).status).toBe(403)
+    expect(JSON.stringify(await get('memberships', mA.id))).toBe(before)
+  })
+
+  it('leaves a manager of every row as before: hide only', async () => {
+    await setWall(mB.id, { show: true, name: 'B backer' })
+    expect(await form(adminAll, mB.id)).toEqual({ status: 200, save: true, show: true, name: false })
+    const refused = await rest('POST', `/memberships/${mB.id}/wall`, adminAll, { site: 'b', body: { show: true, name: 'Staff name' } })
+    expect([refused.status, refused.body.error]).toEqual([403, 'Only the member can do that.'])
+    expect(await wallOf(mB.id)).toEqual({ show: true, name: 'B backer' })
+    expect((await saveForm(adminAll, mB.id, { wall: { show: false, name: 'Staff name' } })).status).toBe(200)
+    expect(await wallOf(mB.id)).toEqual({ show: false, name: 'B backer' })
+    expect(await form(adminAll, mB.id)).toEqual({ status: 200, save: true, show: false, name: false })
+    expect((await rest('PATCH', `/memberships/${mB.id}`, adminAll, { body: { wall: { show: true, name: 'Staff name' } } })).status).toBe(200)
+    expect(await wallOf(mB.id)).toEqual({ show: false, name: 'B backer' })
+    expect((await rest('POST', `/memberships/${mB.id}/wall`, adminAll, { site: 'b', body: { show: false } })).status).toBe(200)
+    await setWall(mB.id, { show: false, name: null })
+    await setWall(mA.id, { show: false, name: null })
+  })
+
+  it('counts a manager who is the member as the member', async () => {
+    const own = await join(managerA, 'a', tierA, 'sub_own', 'in_own')
+    await setWall(own.id, { show: false, name: 'Staff backer' })
+    expect(await form(managerA, own.id)).toEqual({ status: 200, save: true, show: true, name: true })
+    expect((await saveForm(managerA, own.id, { wall: { show: true, name: 'Staff backer' } })).status).toBe(200)
+    expect(await wallOf(own.id)).toEqual({ show: true, name: 'Staff backer' })
+    await payload.delete({ collection: 'membership-payments' as never, where: { invoiceId: { equals: 'in_own' } } })
+    await payload.delete({ collection: 'memberships' as never, id: own.id })
+  })
+})

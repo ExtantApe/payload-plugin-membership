@@ -198,6 +198,61 @@ export async function managerReaches(
   return reached
 }
 
+/** Who the signed-in user is to one membership: its member, a manager who reaches it, or nobody. */
+export type MembershipRole = 'member' | 'manager' | null
+
+type Row = { id?: unknown; user?: unknown } | null | undefined
+
+/**
+ * The one answer to who someone is to a membership. The member's own row comes first, so a manager
+ * who is also the member counts as the member. A manager is judged on this very row.
+ */
+export async function membershipRole(o: Pick<ResolvedMembership, 'canManage' | 'memberships'>, req: PayloadRequest, row: Row): Promise<MembershipRole> {
+  if (!req.user || !row) return null
+  if (same(row.user, req.user.id)) return 'member'
+  return row.id != null && (await managerReaches(o, req, o.memberships, row.id)) ? 'manager' : null
+}
+
+/**
+ * The one rule for a membership's `wall.show`, used by the wall endpoint and by the field's access
+ * (REST, GraphQL, the Local API and the admin form): the member may set anything, a manager who
+ * reaches the row may only hide it (exactly `false`), and nobody else may change it.
+ */
+export async function wallShowChange(
+  o: Pick<ResolvedMembership, 'canManage' | 'memberships'>,
+  req: PayloadRequest,
+  row: Row,
+  show: unknown,
+): Promise<{ role: MembershipRole; allowed: boolean }> {
+  const role = await membershipRole(o, req, row)
+  return { role, allowed: role === 'member' || (role === 'manager' && show === false) }
+}
+
+/**
+ * Whether the admin form's show box is open to this user for a stored row. A checkbox can only flip
+ * the stored value, so the answer is `wallShowChange` for the opposite of what is stored: a manager
+ * gets the box while the entry is shown and loses it once it is hidden. The stored row is read here,
+ * because the data Payload passes at this point can be unsaved form values. A row that can't be read is no.
+ */
+export async function wallShowOpen(o: Pick<ResolvedMembership, 'canManage' | 'memberships'>, req: PayloadRequest, id: unknown): Promise<boolean> {
+  if (!req.user || id == null || id === '') return false
+  try {
+    const stored = (await req.payload.findByID({
+      collection: o.memberships as CollectionSlug,
+      id: id as string,
+      depth: 0,
+      overrideAccess: true,
+      disableErrors: true,
+      select: { user: true, wall: true } as never,
+      req,
+    })) as { id: unknown; user?: unknown; wall?: { show?: unknown } | null } | null
+    if (!stored) return false
+    return (await wallShowChange(o, req, stored, stored.wall?.show !== true)).allowed
+  } catch {
+    return false
+  }
+}
+
 /** Checkout is allowed here: no `canCheckout`, or `canCheckout` answered exactly `true`. */
 export const checkoutAllowed = (o: Pick<ResolvedMembership, 'canCheckout'>, payload: Payload): Promise<boolean> =>
   o.canCheckout ? exactlyTrue(() => o.canCheckout!({ payload })) : Promise.resolve(true)
