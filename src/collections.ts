@@ -431,6 +431,24 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
         ],
       },
       { name: 'notes', type: 'textarea', access: { read: managerField, update: managerField }, hooks: fresh(), admin: { position: 'sidebar' } },
+      {
+        // Held for a moment by a change of plan or a cancel, so two can't reach Stripe at once. Written only by
+        // the plugin's own atomic claim and release; like totalPaid it is left out of every save, so
+        // a whole-document save can't put an older value back. It appears in the GraphQL types, but reads
+        // return null, and where, sort and select on it are refused.
+        name: 'changingUntil',
+        type: 'date',
+        access: { read: () => false, create: () => false, update: () => false },
+        hooks: {
+          beforeChange: [
+            ({ siblingData }) => {
+              delete siblingData.changingUntil
+              return undefined
+            },
+          ],
+        },
+        admin: { hidden: true, readOnly: true },
+      },
     ],
     timestamps: true,
   }

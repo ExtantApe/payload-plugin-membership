@@ -2,6 +2,65 @@
 
 Newest first.
 
+## 2026-12-04: answers of change and cancel
+
+### Covered
+
+| Promise | Test |
+|---|---|
+| A member never reads Stripe ids, staff notes or `changingUntil`, including in the answer to `change` and `cancel` | `change-same-moment > what change and cancel answer with > cancel/change: a member's 200 body…` |
+| The answer equals what the caller's own `GET /:id` returns | same tests |
+| Staff get what staff can read from a cancel, and never `changingUntil` | `… > cancel: a staff caller gets what staff can read…` |
+| The limited fields are taken from the collection's config, so a new limited field is covered | `… > reads the limited fields from the collection config…` |
+| A change after a cancel lifts the cancel, and the member cancels again to stop it (documented) | `… > a later change of plan turns a cancel off…` |
+
+### Gaps added
+
+- The four tests above. The first three fail on the earlier code and pass now.
+
+### Gaps skipped (and why)
+
+- A staff `change`: staff get 404 on that endpoint, which an earlier test covers.
+- GraphQL, Postgres and SQLite: no harness for them here.
+
+## 2026-12-04: a cancel and a change of plan at the same moment
+
+Suite: 196 tests in 13 files before, 200 in 13 after. The full suite and the new race tests passed three times in a row.
+
+Promises: a cancel that answered 200 is never undone by a change of plan; a cancel and a change at the same moment give exactly one winner and one 409, with nothing sent to Stripe for the loser; Stripe and the record always agree afterward; the hold is given back every time.
+
+Covered by `test/change-same-moment.test.ts`: a cancel sent while a change is held inside its call to Stripe, by the member and by staff, answers 409 with no Stripe call and the record equal to what it was, and the change then finishes with Stripe and the record both not cancelling; a change sent while a cancel is held at Stripe answers 409, and the cancel stands in Stripe and on the record; ten parallel rounds of one cancel and one change, in both send orders, check one 200 and one 409, one Stripe update, the billed item, the record, the hold and the state after the next subscription event. The two cancel clash tests also check that the hold is given back. All four new tests fail on the code before the cancel took the hold: both requests answered 200 and the cancel was undone.
+
+Gaps added: the clash tests compared the record to one read while the hold was still set, so they now compare without the hold and the update time.
+
+Gaps skipped: the hold on Postgres and SQLite, a Stripe call that outlasts the hold, and real Stripe. All three remain out of reach here.
+
+## 2026-12-04: one change of plan at a time, and what a subscription event may write
+
+Suite: 189 tests in 13 files before, 196 in 13 after. The full suite passed three times in a row.
+
+Promises: two changes of plan to one membership never both reach Stripe; a refused change sends Stripe nothing and stores nothing; a hold can't outlive its two minutes; a late older event can't undo a cancel or bring back an older status; a subscription event writes only to the membership that holds that subscription.
+
+Covered by `test/change-same-moment.test.ts`. The overlap is real in each case: the first change is held inside its call to Stripe while the second is sent, and two different changes are also sent in parallel for eight rounds. Each refusal checks the status, the message, that no Stripe call was made and that the record equals what it was. The parallel rounds check one Stripe update, the one item the subscription bills, and the record before and after the webhook. A running hold refuses and a lapsed one doesn't. The hold is given back after a clash and after a Stripe failure. The field can't be set or read over REST. After a cancel, an older event leaves the record equal apart from `updatedAt`. Status and period end come from Stripe when the event disagrees. An event for another subscription that names the membership, updated or deleted, changes nothing.
+
+Gaps added: the earlier test of the same change sent twice at once expected two calls to Stripe with one applied. It now expects one call and a 409 for the second. `test/webhook-race.test.ts` sets the fake's subscription to what its events say, since updates are now read from Stripe.
+
+Gaps skipped: the hold on Postgres and SQLite, a change and a cancel at the same moment, and a Stripe call that outlasts the hold. The idempotency key's replay is no longer reached by two requests, since the second is refused first; the key's format and that it differs per change are still checked. Real Stripe is out of reach here.
+
+## 2026-12-04: a change of plan or a cancel that meets another save
+
+Suite: 177 tests in 12 files before, 189 in 13 after. The full suite passed three times in a row.
+
+Promises: after Stripe has taken a change of plan or a cancel, a save that loses to another save answers 409 and stores nothing; Stripe is changed once; the membership catches up from the subscription; the same change sent twice is one change to Stripe.
+
+Covered by `test/change-same-moment.test.ts`, each with a real overlap made by pausing the save inside its transaction: a clash on a change of plan and on a cancel, checking the status, the message, the single Stripe update and the record compared whole with what the other save left; the webhook arriving after the clash and during it; a pledge to 20 categories, for the plan split across metadata values; a double submit held until both requests have read the subscription, for the shared idempotency key; separate keys for other changes; a failure that is no clash staying a 500; an older event delivered late; fourteen plans that must be left out, each with the plan unchanged and the status still taken; a subscription with no plan.
+
+Gaps added: the fake Stripe now swaps subscription items, merges metadata and replays an idempotency key, so the tests above can count what Stripe applied.
+
+Also covered, in `test/site-scope.test.ts`: on a two-site host the webhook leaves out a plan whose tier is on another site or on none, and takes one on the membership's own site.
+
+Gaps skipped: two different changes at the same moment aren't covered. Real Stripe and other databases are out of reach here.
+
 ## 2026-12-04: the conflict check, bulk edits, and hiding on a row with no site
 
 Suite: 174 tests in 12 files after the merge with 0.5.1, 177 after this change. The full suite passed three times in a row.

@@ -49,7 +49,7 @@ export type StripeLike = {
   products: { create: (params: Record<string, unknown>) => Promise<{ id: string }> }
   subscriptions: {
     retrieve: (id: string) => Promise<StripeSubscription>
-    update: (id: string, params: Record<string, unknown>) => Promise<StripeSubscription>
+    update: (id: string, params: Record<string, unknown>, options?: { idempotencyKey?: string }) => Promise<StripeSubscription>
   }
   webhooks: { constructEvent: (payload: string, signature: string, secret: string) => StripeEvent }
 }

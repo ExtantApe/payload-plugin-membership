@@ -75,8 +75,8 @@ In Stripe, add a webhook endpoint `https://<your site>/api/memberships/stripe-we
 | Endpoint | Body | Result |
 |---|---|---|
 | `POST /api/memberships/checkout` | `{ tier }` or `{ pledges: [{ category, amount }] }`, `interval` (`month`/`year`), `wall?: { show, name }`, `successPath?`, `cancelPath?` | `{ url }` of Stripe Checkout |
-| `POST /api/memberships/:id/change` | `{ tier }` or `{ pledges }` | the updated membership (from the next invoice) |
-| `POST /api/memberships/:id/cancel` | | cancels at the end of the paid period |
+| `POST /api/memberships/:id/change` | `{ tier }` or `{ pledges }` | the updated membership as the caller can read it (from the next invoice) |
+| `POST /api/memberships/:id/cancel` | | cancels at the end of the paid period; answers with the membership as the caller can read it |
 | `POST /api/memberships/:id/portal` | `{ returnPath? }` | `{ url }` of Stripe's customer portal |
 | `POST /api/memberships/:id/wall` | `{ show, name }` | the member's backers-wall choice. A manager may only send `show: false` |
 
@@ -89,6 +89,49 @@ this one was not saved. Try again.`) and nothing of it is stored, so send it aga
 saves of a single record only: Payload's own REST routes by id for the plugin's four collections,
 and the wall endpoint. A bulk PATCH (one with a `where`) that meets a conflict still answers 500,
 with nothing of it stored. GraphQL and the Local API pass on the database's error as before.
+
+`change` and `cancel` call Stripe first and save the membership after. If that save loses to another
+save made at the same moment, Stripe has already taken the change, so they answer 409 with
+`Your change went through with Stripe. Your membership will update shortly.` Don't send it again.
+Nothing of the lost save is stored, and the membership catches up when Stripe's
+`customer.subscription.updated` event arrives. For that, `change` writes the new plan (tier or
+pledges, and the amount) into the subscription's metadata under `membershipPlan`, in the same Stripe
+call, and the webhook reads it from the subscription as Stripe holds it at that moment. Once a
+subscription carries a plan there, that plan is what the membership follows, so change plans through
+`change` or `changeMembership`. A plan that names a tier or category that no longer exists, or one
+from another site, is left out and the membership keeps what it has. `change` also sends Stripe an
+idempotency key made from the membership, the new plan and the subscription's current items, so the
+same change sent to Stripe twice is one change there. `cancel` sends no key: asking twice does no
+harm. `changeMembership` and `cancelMembership` throw the same 409 to server code. The clash is
+logged at error level with the membership's id.
+
+`change` and `cancel` answer with the membership read again with the caller's own access, so the body is what
+`GET /api/memberships/:id` would give them. A member's answer has no `stripe` ids, no staff `notes` and no
+`changingUntil`; staff get what staff can read, and still never `changingUntil`.
+
+Changing plan after a cancel keeps the membership going. `change` tells Stripe not to cancel at the end of
+the period, so the cancel is lifted, whoever made it, and the member has to cancel again to stop it.
+
+One change of plan or cancel runs at a time for a membership. `change` and `cancel` (staff cancel
+included, it is the same endpoint) hold the membership before they call Stripe and give it back when
+they are done. A second change or cancel sent meanwhile answers 409 with
+`Another change to this membership is in progress. Try again in a moment.` Nothing is sent to Stripe
+for it and nothing is stored, so it is safe to send again. This also means a cancel can't be undone
+by a change that was already at Stripe. The hold lasts two minutes at most, so a process that stops
+halfway can't leave a membership stuck. It lives in a hidden `changingUntil` field that only the
+plugin writes. It shows up in the GraphQL types, reads return null, and `where`, `sort` and
+`select` on it are refused.
+
+The hold is atomic on MongoDB, where it is tested. On Postgres and SQLite it has not been run:
+`updateOne` with a `where` may be a read followed by a write there, so two claims could both win. The
+`changingUntil` field also needs a migration on those adapters, or changes will fail.
+
+On `customer.subscription.updated` the webhook reads the subscription from Stripe and takes the
+status, `cancelAtPeriodEnd`, the period end and the plan from what Stripe holds at that moment. The
+event's own copy isn't used, so an older event that arrives late can't undo a cancel or bring an
+older plan back. A subscription event reaches only the membership that already holds that
+subscription's id, which `checkout.session.completed` sets. An event for any other subscription is
+ignored.
 
 ## Options
 
