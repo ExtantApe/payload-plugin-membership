@@ -419,6 +419,35 @@ describe('the wall endpoint for managers', () => {
     expect((await get('memberships', mA.id)).wall).toEqual({ show: false, name: 'A backer' })
     await payload.update({ collection: 'memberships' as never, id: mA.id, data: { wall: { show: false, name: null } } as never })
   })
+
+  it('on a row with no site, the wall endpoint answers 404 from every site while a manager of every row hides through the field', async () => {
+    // A row from before the host had sites, written straight to the database.
+    const now = new Date().toISOString()
+    const row = (await payload.db.create({
+      collection: 'memberships' as never,
+      data: { createdAt: now, updatedAt: now, label: 'Stored row', user: memberB.id, kind: 'tier', tier: tierA.id, pledges: [], status: 'active', interval: 'month', amount: 500, currency: 'usd', totalPaid: 0, wall: { show: true, name: 'Stored backer' }, stripe: {} },
+    })) as Doc
+    try {
+      const shown = { show: true, name: 'Stored backer' }
+      // The endpoint looks the row up on the request's site first, and a row with no site is on none.
+      for (const site of ['a', 'b', undefined]) {
+        const r = await rest('POST', `/memberships/${row.id}/wall`, adminAll, { site, body: { show: false } })
+        expect([r.status, r.body.error], String(site)).toEqual([404, 'Not found.'])
+      }
+      expect((await rest('POST', `/memberships/${row.id}/wall`, memberB, { site: 'b', body: { show: false } })).status).toBe(404)
+      expect((await get('memberships', row.id)).wall).toEqual(shown)
+      // A manager limited to one site doesn't reach the row through the field either.
+      expect((await rest('PATCH', `/memberships/${row.id}`, managerA, { body: { wall: { show: false } } })).status).not.toBe(200)
+      expect((await get('memberships', row.id)).wall).toEqual(shown)
+      // A manager of every row does, and may still only hide.
+      expect((await rest('PATCH', `/memberships/${row.id}`, adminAll, { body: { wall: { show: false, name: 'Staff name' } } })).status).toBe(200)
+      expect((await get('memberships', row.id)).wall).toEqual({ show: false, name: 'Stored backer' })
+      expect((await rest('PATCH', `/memberships/${row.id}`, adminAll, { body: { wall: { show: true } } })).status).toBe(200)
+      expect((await get('memberships', row.id)).wall.show).toBe(false)
+    } finally {
+      await payload.db.deleteOne({ collection: 'memberships' as never, where: { id: { equals: row.id } } })
+    }
+  })
 })
 
 // The admin form asks Payload what the user may edit (`/access/:id`), then saves the whole form as

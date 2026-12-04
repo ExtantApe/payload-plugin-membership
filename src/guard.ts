@@ -1,5 +1,5 @@
 import { APIError } from 'payload'
-import type { CollectionBeforeOperationHook, CollectionConfig, Field, PayloadRequest } from 'payload'
+import type { CollectionAfterErrorHook, CollectionBeforeOperationHook, CollectionConfig, Field, PayloadRequest } from 'payload'
 
 import { managerScope, matchesWhere } from './access.js'
 import type { ResolvedMembership } from './types.js'
@@ -140,7 +140,36 @@ export function writeGuard(o: ResolvedMembership): CollectionBeforeOperationHook
   }
 }
 
-/** Puts the guard in front of the collection's `beforeOperation` hooks as they are after the host's overrides. */
+/** The answer to a REST save the database refused because another save to the same record committed first. */
+export const SAME_MOMENT_MESSAGE = 'Another change to this record was being saved at the same moment, so this one was not saved. Try again.'
+
+/**
+ * The database's own write conflict, and only that: MongoDB's code 112 or its code name. The
+ * message is never read, so another error that happens to mention a write conflict keeps its answer.
+ */
+export function isDatabaseWriteConflict(error: unknown): boolean {
+  const e = error as { code?: unknown; codeName?: unknown } | null
+  if (!e || typeof e !== 'object') return false
+  return e.code === 112 || e.codeName === 'WriteConflict'
+}
+
+/**
+ * Two saves to one record at the same moment: the database lets one commit and aborts the other's
+ * transaction, so nothing of the other is stored. Over REST that one answers 409 with plain words
+ * and the caller sends it again. Every other error is left as it is. The save isn't retried here:
+ * a host's hooks may already have run for it. GraphQL and Local API callers get the database's
+ * error unchanged.
+ */
+export const sameMomentConflict: CollectionAfterErrorHook = ({ error }) => {
+  if (!isDatabaseWriteConflict(error)) return
+  return { status: 409, response: { errors: [{ message: SAME_MOMENT_MESSAGE }] } }
+}
+
+/**
+ * Puts the guard in front of the collection's `beforeOperation` hooks as they are after the host's
+ * overrides, and the same-moment answer in front of its `afterError` hooks, so a host's own hook
+ * still sees the error and can answer differently.
+ */
 export function guarded(o: ResolvedMembership, c: CollectionConfig): CollectionConfig {
-  return { ...c, hooks: { ...c.hooks, beforeOperation: [writeGuard(o), ...(c.hooks?.beforeOperation ?? [])] } }
+  return { ...c, hooks: { ...c.hooks, beforeOperation: [writeGuard(o), ...(c.hooks?.beforeOperation ?? [])], afterError: [sameMomentConflict, ...(c.hooks?.afterError ?? [])] } }
 }
