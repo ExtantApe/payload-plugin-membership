@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 (2026-12-04)
 
-Host action: none. A host that passes its own `stripe` client gets a third argument (`{ idempotencyKey }`) on `subscriptions.update`, which Stripe's own client accepts.
+**Security release: no. Host action: none.** A host that passes its own `stripe` client gets a third argument (`{ idempotencyKey }`) on `subscriptions.update`, which Stripe's own client accepts.
 
 ### Fixed
 
@@ -36,7 +36,7 @@ Host action: none. A host that passes its own `stripe` client gets a third argum
 - Fourteen plans the plugin wouldn't have written, or that name a missing tier or category, change no plan while the status is still taken.
 - `test/site-scope.test.ts`: on a two-site host the webhook leaves out a plan whose tier is on another site or on no site, with the tier, amount and label unchanged, and takes a plan whose tier is on the membership's own site.
 - A cancel and a change of plan at the same moment: a cancel sent while a change is at Stripe answers 409 with nothing sent and the record unchanged, and the change then finishes with Stripe and the record both not cancelling. A staff cancel is refused the same way. A change sent while a cancel is at Stripe answers 409 and the cancel stands in Stripe and on the record. Ten parallel rounds of one cancel and one change, in both send orders: always one 200 and one 409, one Stripe update, the hold given back, and Stripe and the record agree, with a 200 cancel never undone, before and after the next subscription event. The cancel clash tests now also check the hold is given back. The new tests fail without the cancel hold.
-- The full suite (200 tests in 13 files) passed three times in a row.
+- The full suite (205 tests in 13 files) passed three times in a row.
 
 ### Not tested
 
