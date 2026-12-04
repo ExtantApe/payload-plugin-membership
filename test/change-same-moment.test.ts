@@ -25,6 +25,8 @@ let failNext: Error | null = null
 
 // While true, the host's read access throws for a read of one record by id (the re-read behind the answer), and only then.
 let readThrows = false
+/** What that read throws, when a test wants something other than a plain error. */
+let readError: (() => unknown) | null = null
 
 /** One pause, for the next save in a transaction by `who` (a user id, or `server` for a save with no user). */
 let gate: { who: string; reached: () => void; release: Promise<void> } | null = null
@@ -114,7 +116,7 @@ beforeAll(async () => {
               access: {
                 ...c.access,
                 read: (args) => {
-                  if (readThrows && (args as Doc).id !== undefined) throw new Error('The host read access broke')
+                  if (readThrows && (args as Doc).id !== undefined) throw readError ? readError() : new Error('The host read access broke')
                   return c.access!.read!(args)
                 },
               },
@@ -712,13 +714,12 @@ describe('what change and cancel answer with', () => {
       } finally {
         readThrows = false
       }
-      // Only the error's name and the membership id are logged, never the error itself.
-      const lines = logged.mock.calls.map((c) => JSON.stringify(c)).filter((c) => c.includes('re-reading'))
+      // Only the error's name and the membership id are logged: raw arguments, one string, no error object.
+      const lines = logged.mock.calls.filter((c) => typeof c[0] === 'string' && c[0].includes('re-reading'))
       logged.mockRestore()
       expect(lines).toHaveLength(1)
-      expect(lines[0]).toContain(`re-reading ${id}`)
-      expect(lines[0]).toContain('(Error)')
-      expect(lines[0]).not.toContain('The host read access broke')
+      expect(lines[0]).toEqual([`Membership: re-reading ${id} for the answer failed (Error); answering with its id`])
+      expect(logged.mock.calls.flat().some((a) => a instanceof Error)).toBe(false)
       expect(res.status, JSON.stringify(res.body)).toBe(200)
       expect(res.body).toEqual({ membership: { id } })
       expect(updates(sub)).toHaveLength(before + 1)
@@ -732,6 +733,48 @@ describe('what change and cancel answer with', () => {
       }
       expect(await held(id)).toBe(false)
       expect(after.changingUntil ?? null).toBeNull()
+    })
+  }
+
+  for (const action of ['cancel', 'change'] as const) {
+    const run = async (error: (() => unknown) | null, breakLogger: boolean) => {
+      const { user, id, sub } = await member()
+      const before = updates(sub).length
+      const logged = vi.spyOn(payload.logger, 'error')
+      if (breakLogger) logged.mockImplementation(() => { throw new Error('The logger broke') })
+      readThrows = true
+      readError = error
+      try {
+        const res = await rest('POST', `/${MS}/${id}/${action}`, user, action === 'change' ? { tier: String(gold.id) } : undefined)
+        return { res, id, changed: updates(sub).length === before + 1, calls: [...logged.mock.calls] }
+      } finally {
+        readThrows = false
+        readError = null
+        logged.mockRestore()
+      }
+    }
+
+    it(`${action}: an error whose name getter throws still answers 200 with just the id, and logs the name as Error`, async () => {
+      const { res, id, changed, calls } = await run(() => Object.defineProperty(new Error('made-up message'), 'name', { get: () => { throw new Error('name getter broke') } }), false)
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      expect(res.body).toEqual({ membership: { id } })
+      expect(changed).toBe(true)
+      expect(calls.filter((c) => String(c[0]).includes('re-reading'))).toEqual([[`Membership: re-reading ${id} for the answer failed (Error); answering with its id`]])
+    })
+
+    it(`${action}: a logger that throws still answers 200 with just the id`, async () => {
+      const { res, id, changed, calls } = await run(null, true)
+      expect(calls).toHaveLength(1)
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      expect(res.body).toEqual({ membership: { id } })
+      expect(changed).toBe(true)
+    })
+
+    it(`${action}: an error with a very long name is logged with its first 60 characters only`, async () => {
+      const long = 'N'.repeat(500)
+      const { res, id, calls } = await run(() => Object.assign(new Error('made-up message'), { name: long }), false)
+      expect(res.status).toBe(200)
+      expect(calls.filter((c) => String(c[0]).includes('re-reading'))).toEqual([[`Membership: re-reading ${id} for the answer failed (${'N'.repeat(60)}); answering with its id`]])
     })
   }
 

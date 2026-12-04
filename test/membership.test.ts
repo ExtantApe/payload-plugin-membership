@@ -1,7 +1,7 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, type Payload } from 'payload'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { webhookEndpoint } from '../src/endpoints.js'
 import { cancelMembership, changeMembership, getBackers, handleStripeEvent, membershipPlugin, myMembership, startCheckout, type PaymentRecord } from '../src/index.js'
@@ -169,6 +169,20 @@ describe('webhook endpoint', () => {
     const ok = await call('good', event('invoice.payment_failed', { subscription: 'sub_bob' }))
     expect(await ok.json()).toMatchObject({ received: true, result: 'handled' })
     expect((await myMembership(payload, String(bob.id)))).toMatchObject({ status: 'past_due' })
+  })
+  it('when applying an event fails, answers 500 and logs the error’s name and the event type only', async () => {
+    const find = vi.spyOn(payload, 'find').mockRejectedValue(Object.assign(new Error('made-up secret detail'), { name: 'MadeUpError' }))
+    const logged = vi.spyOn(payload.logger, 'error')
+    try {
+      const res = await call('good', event('invoice.payment_failed', { subscription: 'sub_bob' }))
+      expect(res.status).toBe(500)
+      expect(logged.mock.calls).toEqual([[{ errorName: 'MadeUpError', event: 'invoice.payment_failed' }, 'Membership webhook failed']])
+      expect(logged.mock.calls.flat().some((a) => a instanceof Error)).toBe(false)
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('made-up secret detail')
+    } finally {
+      find.mockRestore()
+      logged.mockRestore()
+    }
   })
 })
 

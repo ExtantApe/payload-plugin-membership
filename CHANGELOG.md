@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: none.**
+
+### Fixed
+
+- The log lines for a failed `scopeOf`, a failed re-read after `change` or `cancel`, and a failed webhook now hold the error's name only, cut to 60 characters. The webhook line used to carry the whole error.
+- Reading the error's name or calling the logger can no longer make those paths throw. `change` and `cancel` always answer 200 with `{ "membership": { "id" } }` once Stripe and the record have changed, even when the error's `name` getter throws or the logger throws.
+
+### Tested
+
+- `change` and `cancel` with a re-read that throws an error whose `name` getter throws, with a logger that throws, and with a 500-character name: 200 with only the id, Stripe changed once, and the logged text has `Error` or the first 60 characters. The log assertions now check the raw logger arguments.
+- A webhook whose handling throws: 500, and the raw logger arguments are the error's name and the event type, with no error object and no message. The suite is 214 tests (207 before). Not tested: GraphQL, Postgres and SQLite, and a logger that throws on the webhook path.
+
 ## 0.5.5 (2026-12-04)
 
 **Security release: no. Host action: none.**
