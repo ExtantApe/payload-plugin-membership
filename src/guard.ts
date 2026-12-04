@@ -143,11 +143,14 @@ export function writeGuard(o: ResolvedMembership): CollectionBeforeOperationHook
 /** The answer to a REST save the database refused because another save to the same record committed first. */
 export const SAME_MOMENT_MESSAGE = 'Another change to this record was being saved at the same moment, so this one was not saved. Try again.'
 
-/** The database's own write conflict (MongoDB code 112), and only that. */
+/**
+ * The database's own write conflict, and only that: MongoDB's code 112 or its code name. The
+ * message is never read, so another error that happens to mention a write conflict keeps its answer.
+ */
 export function isDatabaseWriteConflict(error: unknown): boolean {
-  const e = error as { code?: unknown; codeName?: unknown; message?: unknown } | null
+  const e = error as { code?: unknown; codeName?: unknown } | null
   if (!e || typeof e !== 'object') return false
-  return e.code === 112 || e.codeName === 'WriteConflict' || /\bWriteConflict\b|Write conflict during plan execution/i.test(String(e.message ?? ''))
+  return e.code === 112 || e.codeName === 'WriteConflict'
 }
 
 /**

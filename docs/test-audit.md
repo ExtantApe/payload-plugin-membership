@@ -2,6 +2,14 @@
 
 Newest first.
 
+## 2026-12-04: the conflict check, bulk edits, and hiding on a row with no site
+
+Suite: 174 tests in 12 files after the merge with 0.5.1, 177 after this change. The full suite passed three times in a row.
+
+Covered: `isDatabaseWriteConflict` answers by code 112 or code name only, and a 400 from a host hook whose message mentions `WriteConflict` stays a 400 with its own message and saves nothing. The README's line that a bulk PATCH still answers 500 on a conflict is held by a test that pauses a bulk edit while a single edit commits, and checks the record equals what the single edit left. The README's line on a membership with no site is held in `test/manager-scope.test.ts`: the wall endpoint answers 404 from each site and from none, for a manager of every row and for the member, with the wall unchanged; a manager limited to one site can't hide it over REST; a manager of every row hides it over REST and can't show it again or rename it.
+
+Gaps skipped: the behavior for a row with no site was documented and left as it is, since the 404 is the site rule from 2026-11-28 and closing the field would stop a manager of every row taking a name off a stray row. Two bulk edits at the same moment, and the admin form in a browser for that row, aren't covered.
+
 ## 2026-12-03: two saves to one record at the same moment
 
 Suite: 162 tests in 11 files before, 168 in 12 after.
@@ -10,7 +18,7 @@ Promise: a REST save the database refuses with a write conflict answers 409, wit
 
 Covered by `test/same-moment.test.ts`: a real overlap made with a test hook that pauses one save inside its transaction while another commits, for a membership edit, the wall endpoint and a tier, each checking the status, the message and that the record is unchanged; ten edits at once for 12 rounds, with every answer 200 or 409, the stored record one of the edits that answered 200 and `afterChange` run once per 200; the conflict check itself against other database errors; and another failure staying a 500, a signed-out edit 403 and a bad value 400.
 
-Gaps skipped: categories and payments get the same hook from the same function as tiers and memberships, so one more collection would repeat the tier test. Deletes and bulk edits at the same moment aren't covered. The `change` and `cancel` endpoints still answer 500 on a conflict, after Stripe was called; that needs its own change and tests. Other databases are out of reach here.
+Gaps skipped: categories and payments get the same hook from the same function as tiers and memberships, so one more collection would repeat the tier test. Deletes at the same moment aren’t covered. The `change` and `cancel` endpoints still answer 500 on a conflict, after Stripe was called; that needs its own change and tests. Other databases are out of reach here.
 
 ## 2026-12-03: the show box in the admin form
 

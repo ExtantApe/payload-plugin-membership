@@ -86,8 +86,9 @@ Amounts are in cents. Server code can call `startCheckout`, `changeMembership`, 
 When two saves reach one record at the same moment, MongoDB keeps one and refuses the other. Over REST
 the refused save answers 409 (`Another change to this record was being saved at the same moment, so
 this one was not saved. Try again.`) and nothing of it is stored, so send it again. This covers
-Payload's own REST routes for the plugin's four collections and the wall endpoint. GraphQL and the
-Local API pass on the database's error as before.
+saves of a single record only: Payload's own REST routes by id for the plugin's four collections,
+and the wall endpoint. A bulk PATCH (one with a `where`) that meets a conflict still answers 500,
+with nothing of it stored. GraphQL and the Local API pass on the database's error as before.
 
 ## Options
 
@@ -191,7 +192,11 @@ A manager of a membership hides its wall entry in the admin form by clearing the
 saving. The box is open to them only while the entry is shown. Once it is hidden the box is
 read-only, and only the member can show it again, through the wall endpoint. The wall endpoint
 (`POST /api/memberships/:id/wall` with `show: false`), REST and the Local API hide an entry too. One
-check decides all of them, so the admin form allows what the wall endpoint allows. A save
+check decides who may hide on all of them, so the admin form allows what the wall endpoint allows.
+The wall endpoint also looks the membership up on the request's site first. With `scopeField`, a
+membership with no site is on no site, so the wall endpoint answers 404 for it, while a manager of
+every row (`canManage` answering `true`) can still hide it through the field: the admin form, REST
+or the Local API. A save
 from a manager that sets `show` to `true` leaves the entry hidden and saves the other fields.
 Server code that writes with `overrideAccess` (checkout, Stripe events) is unchanged. A manager can
 set a category's `parent` only to a category in their scope. That is judged on the parent the row

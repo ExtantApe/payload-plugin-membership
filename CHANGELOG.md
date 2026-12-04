@@ -5,15 +5,23 @@
 ### Fixed
 
 - Two REST saves to one record at the same moment no longer end in a 500. MongoDB keeps one save and refuses the other with a write conflict (code 112); the refused one now answers 409 with `Another change to this record was being saved at the same moment, so this one was not saved. Try again.` Nothing of the refused save is stored and its `afterChange` hooks don't run, so the caller can send it again. This holds on Payload's REST routes for tiers, categories, memberships and payments, and on `POST /api/<memberships>/:id/wall`. The plugin doesn't retry the save itself, because a host's hooks may already have run for it. A host's own `afterError` hook on these collections still runs after the plugin's and can answer differently. Payload still logs the database's error.
+- The conflict is recognized by MongoDB's code 112 or its code name `WriteConflict` only, never by the text of a message, so another error that mentions a write conflict keeps its own answer.
+- The 409 covers saves of a single record. A bulk PATCH (one with a `where`) that meets a conflict still answers 500, with nothing of it stored.
 - Unchanged: GraphQL and the Local API pass on the database's error. The `change` and `cancel` endpoints catch their own errors and still answer 500 on a write conflict; they call Stripe before they save, so they need their own fix.
+
+### Fixed (docs)
+
+- The README said one check decides every way of hiding a wall entry. That check decides who may hide, but the wall endpoint also looks the membership up on the request's site first. With `scopeField`, a membership with no site gets a 404 from the wall endpoint on every site, while a manager of every row can hide it through the field (the admin form, REST or the Local API). The README now says so. The behavior is unchanged: the 404 is the rule that a membership with no site isn't found from any site, and the field stays open so a manager of every row can still take a name off a stray row.
 
 ### Tested
 
-- `test/same-moment.test.ts` (6 tests) against an in-memory MongoDB replica set, through Payload's REST routing: a staff edit paused inside its transaction while a second edit commits answers 409 with the message, the record equals what the second edit left (`updatedAt` included), no `afterChange` ran for it, the host's `afterError` hook saw the error, and the same edit sent again saves; the same for the wall endpoint and for a tier; ten edits at once, for 12 rounds, each answer 200 or 409, the record ends as one of the edits that answered 200, and `afterChange` ran once per 200; a made-up failure that is no conflict stays a 500 with no detail, a signed-out edit 403 and a bad value 400, with nothing saved. Without the fix a round gave one 200 and nine 500s. The full suite (168 tests in 12 files) passed four times in a row.
+- `test/manager-scope.test.ts`: on a membership with no site, the wall endpoint answers 404 from two sites and from no site for a manager of every row and for the member, with the wall unchanged; a manager limited to one site can't hide it over REST; a manager of every row hides it over REST, the name stays as it was, and sending `show: true` leaves it hidden.
+- `test/same-moment.test.ts` (8 tests): a 400 from a host hook whose message mentions `WriteConflict` stays a 400 with its own message and saves nothing; a bulk PATCH paused while a single edit commits answers 500 and the record equals what the single edit left.
+- The other six tests in that file run against an in-memory MongoDB replica set, through Payload's REST routing: a staff edit paused inside its transaction while a second edit commits answers 409 with the message, the record equals what the second edit left (`updatedAt` included), no `afterChange` ran for it, the host's `afterError` hook saw the error, and the same edit sent again saves; the same for the wall endpoint and for a tier; ten edits at once, for 12 rounds, each answer 200 or 409, the record ends as one of the edits that answered 200, and `afterChange` ran once per 200; a made-up failure that is no conflict stays a 500 with no detail, a signed-out edit 403 and a bad value 400, with nothing saved. Without the fix a round gave one 200 and nine 500s. The full suite (177 tests in 12 files) passed three times in a row.
 
 ### Not tested
 
-- Postgres and SQLite, which report a conflict with other codes and aren't recognized here. A MongoDB server outside the in-memory one, a sharded cluster, REST through a running web server, bulk edits and deletes at the same moment, GraphQL, and the `change` and `cancel` endpoints under a conflict.
+- Postgres and SQLite, which report a conflict with other codes and aren't recognized here. A MongoDB server outside the in-memory one, a sharded cluster, REST through a running web server, deletes at the same moment, two bulk edits at the same moment, GraphQL, the wall difference in the admin form in a browser, and the `change` and `cancel` endpoints under a conflict.
 
 ## 0.5.1 (2026-12-04)
 

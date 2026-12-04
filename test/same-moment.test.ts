@@ -1,6 +1,6 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { buildConfig, getPayload, handleEndpoints, type CollectionConfig, type Payload } from 'payload'
+import { APIError, buildConfig, getPayload, handleEndpoints, type CollectionConfig, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { membershipPlugin } from '../src/index.js'
@@ -235,10 +235,12 @@ describe('two saves to one record at the same moment', () => {
 })
 
 describe('only the database’s own write conflict is answered this way', () => {
-  it('recognizes the conflict by its code, its code name or its message', () => {
+  it('recognizes the conflict by its code or its code name, and never by a message', () => {
     expect(isDatabaseWriteConflict({ code: 112 })).toBe(true)
     expect(isDatabaseWriteConflict({ codeName: 'WriteConflict' })).toBe(true)
-    expect(isDatabaseWriteConflict(new Error('WriteConflict error: this operation conflicted with another operation'))).toBe(true)
+    expect(isDatabaseWriteConflict(new Error('WriteConflict error: this operation conflicted with another operation'))).toBe(false)
+    expect(isDatabaseWriteConflict(new Error('Write conflict during plan execution'))).toBe(false)
+    expect(isDatabaseWriteConflict({ code: '112' })).toBe(false)
     expect(isDatabaseWriteConflict({ code: 11000 })).toBe(false)
     expect(isDatabaseWriteConflict({ errorLabelSet: new Set(['TransientTransactionError']) })).toBe(false)
     expect(isDatabaseWriteConflict(new Error('NoSuchTransaction'))).toBe(false)
@@ -257,5 +259,29 @@ describe('only the database’s own write conflict is answered this way', () => 
     expect((await rest('PATCH', `/${MS}/${id}`, null, { notes: 'Signed out' })).status).toBe(403)
     expect((await rest('PATCH', `/${MS}/${id}`, staff, { wall: null })).status).toBe(400)
     expect(await get(MS, id)).toEqual(stored)
+  })
+
+  it('a 400 whose message mentions WriteConflict stays a 400 with its own message', async () => {
+    const { id } = await member()
+    const stored = await get(MS, id)
+    const message = 'Made-up refusal that mentions WriteConflict and a Write conflict during plan execution.'
+    failNext = new APIError(message, 400, undefined, true)
+    const r = await rest('PATCH', `/${MS}/${id}`, staff, { notes: 'Refused by the host' })
+    expect(r.status, JSON.stringify(r.body)).toBe(400)
+    expect(r.body.errors[0].message).toBe(message)
+    expect(await get(MS, id)).toEqual(stored)
+  })
+
+  it('a bulk edit is not covered: held while a single edit commits it answers 500, and nothing of it is kept', async () => {
+    const { id } = await member()
+    const { atGate, release } = armPause(String(staff.id))
+    const held = rest('PATCH', `/${MS}?where[id][equals]=${id}`, staff, { notes: 'Bulk note' })
+    await atGate
+    expect((await rest('PATCH', `/${MS}/${id}`, staff2, { notes: 'Committed note' })).status).toBe(200)
+    const committed = await get(MS, id)
+    release()
+    const r = await held
+    expect(r.status, JSON.stringify(r.body)).toBe(500)
+    expect(await get(MS, id)).toEqual(committed)
   })
 })
