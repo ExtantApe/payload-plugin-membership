@@ -168,6 +168,7 @@ example a membership they hold as a member there).
 | Payments | Reads and deletes within their scope | Reads their own | Nothing |
 | `cancel` endpoint | A membership within their scope, on this request's site | Their own | 404 |
 | `wall` endpoint | Only to hide (`show: false`), within their scope | Their own, show and name | 404 |
+| A membership's `wall.show` (field, the admin form included) | Only to hide, within their scope | Through the `wall` endpoint | Nothing |
 | `change`, `portal` endpoints | Never | Their own | 404 |
 
 Only the member changes their own plan, opens their own Stripe billing portal, shows themselves on the
@@ -178,9 +179,14 @@ request). Managers keep `cancel`. (Decided 2026-11-23.)
 This is enforced in field access too, not just in the endpoints, so editing a membership through
 Payload's own REST, GraphQL or admin can't get around it. A manager can't write a membership's `user`,
 `kind`, `status`, `interval`, `tier`, `pledges`, `amount`, `currency`, `label`, the period dates or the
-`stripe` group, or `wall.name`, and can only set `wall.show` to `false`. Only `notes` is theirs to edit. In the admin form the `show` box is read-only for a manager, because
-field access can't know at display time that the new value is `false`. A manager hides a wall entry
-through the wall endpoint (`POST /api/memberships/:id/wall` with `show: false`), or through REST or the Local API.
+`stripe` group, or `wall.name`, and can only set `wall.show` to `false`. Only `notes` is theirs to edit, plus hiding a wall entry.
+
+A manager of a membership hides its wall entry in the admin form by clearing the `show` box and
+saving. The box is open to them only while the entry is shown. Once it is hidden the box is
+read-only, and only the member can show it again, through the wall endpoint. The wall endpoint
+(`POST /api/memberships/:id/wall` with `show: false`), REST and the Local API hide an entry too. One
+check decides all of them, so the admin form allows what the wall endpoint allows. A save
+from a manager that sets `show` to `true` leaves the entry hidden and saves the other fields.
 Server code that writes with `overrideAccess` (checkout, Stripe events) is unchanged. A manager can
 set a category's `parent` only to a category in their scope. That is judged on the parent the row
 ends up with, whether the save is a create, an update, a duplicate (which keeps the original's parent

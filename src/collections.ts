@@ -2,7 +2,7 @@ import { APIError } from 'payload'
 import type { Access, CollectionBeforeChangeHook, CollectionConfig, CollectionSlug, Field, FieldAccess, FieldHook, PayloadRequest, Where } from 'payload'
 import { generateKeyBetween } from 'payload/shared'
 
-import { inVersions, managerReaches, managerScope, matchesWhere, viaMembership } from './access.js'
+import { inVersions, managerReaches, managerScope, matchesWhere, viaMembership, wallShowChange, wallShowOpen } from './access.js'
 import type { ResolvedMembership } from './types.js'
 
 const idOf = (v: unknown) => (v && typeof v === 'object' ? String((v as { id: unknown }).id) : v ? String(v) : null)
@@ -57,14 +57,18 @@ const fresh = (value: unknown = null) => ({ beforeDuplicate: [() => value] })
 /** Only the member whose row it is. */
 const memberOnly: FieldAccess = ({ req, doc }) => Boolean(req.user) && String(idOf((doc as { user?: unknown } | undefined)?.user)) === String(req.user!.id)
 
-/** Only the member sets `wall.show` to true; a manager may only hide (`false`), e.g. for an offensive name or a takedown request. */
-const wallShow = (o: ResolvedMembership): FieldAccess => async (args) => {
-  if (await memberOnly(args)) return true
-  if ((args.siblingData as { show?: unknown } | undefined)?.show !== false) return false
-  const scope = await managerScope(o, args.req)
-  if (scope === true) return true
-  const id = args.id ?? (args.doc as { id?: unknown } | undefined)?.id
-  return Boolean(scope) && id != null && managerReaches(o, args.req, o.memberships, id)
+/**
+ * Update access for `wall.show`, by the rule the wall endpoint uses (`wallShowChange`): the member
+ * sets anything, a manager who reaches the row may only hide it (`false`), e.g. for an offensive name
+ * or a takedown request. On a save Payload passes the incoming group as `siblingData`, and the new
+ * value is judged. When Payload works out what the admin form may edit it passes no `siblingData`,
+ * and the box is open when flipping the stored value would be allowed.
+ */
+const wallShow = (o: ResolvedMembership): FieldAccess => async ({ req, id, doc, siblingData }) => {
+  const row = doc as { id?: unknown; user?: unknown } | undefined
+  const rowId = id ?? row?.id
+  if (siblingData === undefined) return wallShowOpen(o, req, rowId)
+  return (await wallShowChange(o, req, { id: rowId, user: row?.user }, (siblingData as { show?: unknown } | null)?.show)).allowed
 }
 
 type Via = (w: Where) => Where
@@ -333,7 +337,7 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
     admin: {
       useAsTitle: 'label',
       defaultColumns: ['label', 'kind', 'amount', 'interval', 'status', 'currentPeriodEnd'],
-      description: 'Members’ subscriptions. Created and updated by checkout and Stripe; edit the staff notes here. Managers can hide a wall entry through the wall endpoint.',
+      description: 'Members’ subscriptions. Created and updated by checkout and Stripe; edit the staff notes here. A manager can hide a backers wall entry by clearing its box.',
     },
     // Created by checkout and updated by Stripe webhooks; members manage theirs through the plugin's endpoints.
     access: { read: ownOrManager, readVersions: managersReadVersions(o, o.memberships), create: nobody, update, delete: remove },
@@ -408,7 +412,7 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
         name: 'wall',
         label: 'Backers wall',
         type: 'group',
-        admin: { description: 'Members choose whether and how they appear; nothing is public otherwise.' },
+        admin: { description: 'Members choose whether and how they appear; nothing is public otherwise. A manager can clear the box to hide an entry. Only the member can show it again.' },
         fields: [
           { name: 'show', label: 'Show on the backers wall', type: 'checkbox', defaultValue: false, access: { update: wallShow(o) }, hooks: fresh(false) },
           { name: 'name', label: 'Name on the wall', type: 'text', maxLength: 80, access: { update: memberOnly }, hooks: fresh() },

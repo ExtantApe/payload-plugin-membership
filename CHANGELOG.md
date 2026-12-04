@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed (the backers wall in the admin form)
+
+- A manager of a membership can hide its backers wall entry in the admin form: while the entry is shown, the `show` box is open to them, and clearing it and saving hides the entry. Before, the box was read-only for a manager whenever the entry was shown, and hiding took the wall endpoint, REST or the Local API. Once an entry is hidden the box is read-only for a manager. Only the member shows it again, through the wall endpoint.
+- The permission rule is unchanged: the member sets anything, a manager who reaches the row may only set `show` to `false`, and nobody else changes it. The wall endpoint and the field's access now call one function for it (`wallShowChange` in `src/access.ts`). The admin form's answer comes from the stored row, so unsaved form values can't open or close the box.
+- A save from a manager that sets `show` to `true` still leaves the entry hidden and saves the other fields, as before. `wall.name` stays the member's alone.
+- The field's description in the admin says who can clear the box and who can show an entry again.
+
+### Fixed (docs)
+
+- The 0.5.0 entry gave two counts for `test/site-routes.test.ts`. It has 14 tests.
+- The 2026-12-02 entry in `docs/decisions.md` reads as a design choice by the contributors. It had no deciding party.
+
+### Tested
+
+- `test/manager-scope.test.ts` (6 new tests, 30 in the file), on a two-site host with no tenant plugin, an in-memory MongoDB and a fake Stripe. The admin form's two steps run in-process: Payload's document permissions (`POST /api/memberships/access/:id`) and the multipart save with `_payload`. A manager of the row gets the box while the entry is shown, hides it with a form save, a REST PATCH and the Local API, and loses the box once it is hidden, whatever the unsaved form values say. A manager's save with `show: true` leaves the entry hidden, and the wall endpoint answers 403 `Only the member can do that.` A manager of another site, a manager whose `canManage` answer stops counting, a signed-out caller and another member are refused (403 `You are not allowed to perform this action.` on a save, 404 `Not found.` on the wall endpoint) with the row unchanged. A member gets no admin save on their own row. A manager of every row hides and can't show, as before. A manager who is the member counts as the member. Loosening the shared rule by hand made five tests fail, in the endpoint tests and the field tests alike.
+- Full suite (168 tests in 11 files), typecheck, build and the leak check, on Payload 3.94.2 with Node 26.13.0.
+
+### Not tested
+
+- The admin screens in a browser. Whether the box renders as open or read-only was checked only through the permissions Payload hands the form. GraphQL for this change (it runs the same field access). Real Stripe, and databases other than MongoDB.
+
 ## 0.5.0 (2026-12-03)
 
 ### Fixed (access rules)
@@ -11,7 +34,7 @@
 
 ### Tested
 
-- `test/site-routes.test.ts` (13 tests) on a two-site host: a category's `parent` from another site refused on create, update, bulk update, duplicate and a stray stored parent, over the Local API, REST and GraphQL, with row counts and the stored parent unchanged; a manager of site A refused on site B's memberships, payments, tiers and categories for read, edit, delete (single and bulk), fields and the plugin's endpoints, with no Stripe call; whitespace-only `like` and `contains`; a Where that runs only on memberships; `wall: null` over REST, GraphQL, the Local API and the wall endpoint; `null` in a nested group and in a tab group (400, row unchanged, objects still save); `wall: undefined` as not sent; and, in a host-added blocks field, `null`, `[]`, `'x'` and `0` for the blocks value, the row and the group (a bad group gives 400 `style must be an object.` over REST and the Local API with nothing written; a bad blocks value or row gets no 500; a valid row saves). `test/site-routes.test.ts` now has 14 tests. Not tested for blocks: Payload's own handling of a bad blocks value or row (it answers 200 for `null`, `[]`, `0` and a non-object row, and 400 for `'x'`), which the guard leaves alone. Not tested: real Stripe, databases other than MongoDB, and the admin screens in a browser.
+- `test/site-routes.test.ts` (14 tests) on a two-site host: a category's `parent` from another site refused on create, update, bulk update, duplicate and a stray stored parent, over the Local API, REST and GraphQL, with row counts and the stored parent unchanged; a manager of site A refused on site B's memberships, payments, tiers and categories for read, edit, delete (single and bulk), fields and the plugin's endpoints, with no Stripe call; whitespace-only `like` and `contains`; a Where that runs only on memberships; `wall: null` over REST, GraphQL, the Local API and the wall endpoint; `null` in a nested group and in a tab group (400, row unchanged, objects still save); `wall: undefined` as not sent; and, in a host-added blocks field, `null`, `[]`, `'x'` and `0` for the blocks value, the row and the group (a bad group gives 400 `style must be an object.` over REST and the Local API with nothing written; a bad blocks value or row gets no 500; a valid row saves). Not tested for blocks: Payload's own handling of a bad blocks value or row (it answers 200 for `null`, `[]`, `0` and a non-object row, and 400 for `'x'`), which the guard leaves alone. Not tested: real Stripe, databases other than MongoDB, and the admin screens in a browser.
 
 ## 0.4.0 (2026-11-28)
 

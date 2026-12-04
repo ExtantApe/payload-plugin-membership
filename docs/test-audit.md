@@ -2,6 +2,18 @@
 
 Newest first.
 
+## 2026-12-03: the show box in the admin form
+
+Suite: 162 tests in 11 files before, 168 after; `test/manager-scope.test.ts` has 30 tests.
+
+The promise: a manager of a membership can hide its wall entry from the admin form, by the rule the wall endpoint uses, and nobody else can change it.
+
+Covered by the six new tests in `test/manager-scope.test.ts`: the permissions Payload gives the admin form (`/access/:id`) for a manager of the row, a manager of another site, a manager whose answer stops counting, a manager of every row, another member, the member and a signed-out caller; the form's multipart save hiding an entry and keeping the name; the same over a REST PATCH and the Local API; unsaved form values leaving the answer alone in both directions; a manager's `show: true` left unsaved while notes save; each refusal with its status, its message and the row compared before and after; a manager who is the member treated as the member. The older wall tests in this file and in `test/membership.test.ts` and `test/site-routes.test.ts` pass unchanged, which holds the endpoint's behavior through the move to the shared check.
+
+Mutation: letting a manager set any value in `wallShowChange` fails five tests, two older ones and three new ones, across the endpoint and the field. The change was put back.
+
+Gaps skipped: the admin screen in a browser, since the suite has no browser. The tests check the permissions and the save the form uses. GraphQL wasn't called for this change: it runs the same field access as REST, and `test/site-routes.test.ts` already covers GraphQL saves of the wall group. `wall.name` access is unchanged and already covered.
+
 ## 2026-12-02: manager Where on every collection, null groups
 
 Suite: 162 tests in 11 files after; `test/site-routes.test.ts` has 14 tests.

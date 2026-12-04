@@ -1,6 +1,6 @@
 import type { CollectionSlug, Endpoint, PayloadRequest } from 'payload'
 
-import { managerReaches } from './access.js'
+import { membershipRole, wallShowChange } from './access.js'
 import { cancelMembership, changeMembership, handleStripeEvent, knownScope, membershipOf, portalLink, startCheckout } from './api.js'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
@@ -48,9 +48,9 @@ async function ownMembership(req: PayloadRequest, { memberOnly = false } = {}) {
     const here = await siteOf(req)
     if (here === null || idOf((m as Record<string, unknown>)[o.scopeField]) !== here) return null
   }
-  if (idOf(m.user) === String(req.user.id)) return m
-  if (memberOnly) return null
-  if (!(await managerReaches(o, req, o.memberships, m.id))) return null
+  const role = await membershipRole(o, req, m)
+  if (role === 'member') return m
+  if (memberOnly || role !== 'manager') return null
   // And the collection's own read access, so rules the host added there (a tenant plugin's, say) apply too.
   const visible = await req.payload.count({ collection, where: { id: { equals: m.id } }, overrideAccess: false, user: req.user, req })
   return visible.totalDocs > 0 ? m : null
@@ -138,9 +138,11 @@ export const wallEndpoint: Endpoint = {
     const m = await ownMembership(req)
     if (!m) return json({ error: 'Not found.' }, 404)
     const b = await body(req)
-    const member = idOf(m.user) === String(req.user!.id)
     // Only the member shows themselves on the wall or changes the name; a manager may only hide it.
-    if (!member && b.show !== false) return json({ error: 'Only the member can do that.' }, 403)
+    // The same check answers for the field in the admin form and the other APIs.
+    const { role, allowed } = await wallShowChange(membershipOf(req.payload), req, m, b.show)
+    if (!allowed) return json({ error: 'Only the member can do that.' }, 403)
+    const member = role === 'member'
     const name = member ? (typeof b.name === 'string' ? b.name.trim().slice(0, 80) : '') : ((m as { wall?: { name?: string | null } }).wall?.name ?? '')
     const updated = await req.payload.update({
       collection: membershipOf(req.payload).memberships as CollectionSlug,
