@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-12-03: two saves to one record at the same moment
+
+Suite: 162 tests in 11 files before, 168 in 12 after.
+
+Promise: a REST save the database refuses with a write conflict answers 409, with nothing of it stored.
+
+Covered by `test/same-moment.test.ts`: a real overlap made with a test hook that pauses one save inside its transaction while another commits, for a membership edit, the wall endpoint and a tier, each checking the status, the message and that the record is unchanged; ten edits at once for 12 rounds, with every answer 200 or 409, the stored record one of the edits that answered 200 and `afterChange` run once per 200; the conflict check itself against other database errors; and another failure staying a 500, a signed-out edit 403 and a bad value 400.
+
+Gaps skipped: categories and payments get the same hook from the same function as tiers and memberships, so one more collection would repeat the tier test. Deletes and bulk edits at the same moment aren't covered. The `change` and `cancel` endpoints still answer 500 on a conflict, after Stripe was called; that needs its own change and tests. Other databases are out of reach here.
+
 ## 2026-12-02: manager Where on every collection, null groups
 
 Suite: 162 tests in 11 files after; `test/site-routes.test.ts` has 14 tests.

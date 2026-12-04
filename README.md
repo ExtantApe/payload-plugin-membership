@@ -83,6 +83,12 @@ In Stripe, add a webhook endpoint `https://<your site>/api/memberships/stripe-we
 Amounts are in cents. Server code can call `startCheckout`, `changeMembership`, `cancelMembership`,
 `portalLink`, `myMembership` and `getBackers` directly.
 
+When two saves reach one record at the same moment, MongoDB keeps one and refuses the other. Over REST
+the refused save answers 409 (`Another change to this record was being saved at the same moment, so
+this one was not saved. Try again.`) and nothing of it is stored, so send it again. This covers
+Payload's own REST routes for the plugin's four collections and the wall endpoint. GraphQL and the
+Local API pass on the database's error as before.
+
 ## Options
 
 | Option | Default | |

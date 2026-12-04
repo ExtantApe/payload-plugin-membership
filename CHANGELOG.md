@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Two REST saves to one record at the same moment no longer end in a 500. MongoDB keeps one save and refuses the other with a write conflict (code 112); the refused one now answers 409 with `Another change to this record was being saved at the same moment, so this one was not saved. Try again.` Nothing of the refused save is stored and its `afterChange` hooks don't run, so the caller can send it again. This holds on Payload's REST routes for tiers, categories, memberships and payments, and on `POST /api/<memberships>/:id/wall`. The plugin doesn't retry the save itself, because a host's hooks may already have run for it. A host's own `afterError` hook on these collections still runs after the plugin's and can answer differently. Payload still logs the database's error.
+- Unchanged: GraphQL and the Local API pass on the database's error. The `change` and `cancel` endpoints catch their own errors and still answer 500 on a write conflict; they call Stripe before they save, so they need their own fix.
+
+### Tested
+
+- `test/same-moment.test.ts` (6 tests) against an in-memory MongoDB replica set, through Payload's REST routing: a staff edit paused inside its transaction while a second edit commits answers 409 with the message, the record equals what the second edit left (`updatedAt` included), no `afterChange` ran for it, the host's `afterError` hook saw the error, and the same edit sent again saves; the same for the wall endpoint and for a tier; ten edits at once, for 12 rounds, each answer 200 or 409, the record ends as one of the edits that answered 200, and `afterChange` ran once per 200; a made-up failure that is no conflict stays a 500 with no detail, a signed-out edit 403 and a bad value 400, with nothing saved. Without the fix a round gave one 200 and nine 500s. The full suite (168 tests in 12 files) passed four times in a row.
+
+### Not tested
+
+- Postgres and SQLite, which report a conflict with other codes and aren't recognized here. A MongoDB server outside the in-memory one, a sharded cluster, REST through a running web server, bulk edits and deletes at the same moment, GraphQL, and the `change` and `cancel` endpoints under a conflict.
+
 ## 0.5.0 (2026-12-03)
 
 ### Fixed (access rules)
