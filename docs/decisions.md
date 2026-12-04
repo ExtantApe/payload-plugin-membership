@@ -49,7 +49,16 @@ Decided:
 
 ## 2026-12-02: a manager's Where is judged on each collection, and a group is an object
 
-- Decided 2026-12-02: a failure to validate a manager's `Where` means no. The query now has to run on every collection it is used on, as well as on memberships.
+- Design choice by the contributors, 2026-12-02: a failure to validate a manager's `Where` means no. The query now has to run on every collection it is used on, as well as on memberships.
 - A `like` or `contains` with only whitespace counts as empty.
 - `null` (or any non-object) for a group field is refused with a 400 before Payload's field hooks run, for every caller. This covers groups inside groups, in named tabs, in array rows and in host-added blocks rows. `undefined` counts as not sent.
 - The parent rule for categories was already judged on the final value in 0.4.0. The new tests hold it on every route (REST, GraphQL, Local API, bulk, duplicate), and show a manager of one site never receives another site's parent or its Stripe product.
+
+## 2026-12-03: a manager hides a wall entry from the admin form
+
+- Design choice by the contributors, 2026-12-03. The owner decision of 2026-11-23 stands: only the member shows an entry or names it, and a manager may only hide it.
+- One function, `wallShowChange`, holds that rule. The wall endpoint and the `wall.show` field's update access both call it, so the endpoint, REST, GraphQL, the Local API and the admin form can't drift apart. `membershipRole` gives the member or manager answer for a row, and the member endpoints use it too.
+- Payload asks field access two different things. On a save it passes the incoming group as `siblingData`, and the new value is judged. When it works out what the admin form may edit it passes no `siblingData`. There the answer is whether flipping the stored value would be allowed, since that is all a checkbox can do. A manager gets the box while the entry is shown and loses it once hidden.
+- The stored row is read for that answer. Payload can pass unsaved form values as the data at that point, and they must not open the box. A row that can't be read is no.
+- No custom admin component was added. The plugin ships no client code, and Payload's own checkbox already follows field permissions.
+- A manager's save that sets `show` to `true` is still dropped quietly by field access while the other fields save. Turning that into an error would also refuse a manager's notes edit made from a form that carries the stored `true`.
