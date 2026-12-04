@@ -659,3 +659,60 @@ describe('what the webhook takes from the subscription', () => {
     expect(planOf(await get(id))).toEqual(friendPlan)
   })
 })
+
+describe('what change and cancel answer with', () => {
+  // Top-level fields of a membership whose read access the plugin limits, from the collection's own config.
+  const limited = () => {
+    const fields = (payload.collections[MS as never] as { config: { flattenedFields: { name: string; access?: { read?: unknown } }[] } }).config.flattenedFields
+    return fields.filter((f) => f.access?.read).map((f) => f.name)
+  }
+
+  it('reads the limited fields from the collection config, so a field added later is covered', () => {
+    expect(limited()).toEqual(expect.arrayContaining(['stripe', 'notes', 'changingUntil']))
+  })
+
+  for (const action of ['cancel', 'change'] as const) {
+    const send = (id: string, user: Doc) => rest('POST', `/${MS}/${id}/${action}`, user, action === 'change' ? { tier: String(gold.id) } : undefined)
+
+    it(`${action}: a member's 200 body has none of the fields they can't read and equals their own GET`, async () => {
+      const { user, id } = await member()
+      expect((await rest('PATCH', `/${MS}/${id}`, staff, { notes: 'Staff only, made up' })).status).toBe(200)
+      const res = await send(id, user)
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+      const body = res.body.membership as Doc
+      for (const name of limited()) expect(Object.keys(body), name).not.toContain(name)
+      expect(JSON.stringify(body)).not.toMatch(/Staff only|cus_change|sub_change|si_sub_change/)
+      expect(body.changingUntil).toBeUndefined()
+      expect(body.cancelAtPeriodEnd).toBe(action === 'cancel')
+      const read = await rest('GET', `/${MS}/${id}`, user)
+      expect(read.status).toBe(200)
+      expect(body).toEqual(read.body)
+    })
+  }
+
+  it('cancel: a staff caller gets what staff can read, and never the hold', async () => {
+    const { id } = await member()
+    expect((await rest('PATCH', `/${MS}/${id}`, staff, { notes: 'Staff only, made up' })).status).toBe(200)
+    const res = await rest('POST', `/${MS}/${id}/cancel`, staff)
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+    const body = res.body.membership as Doc
+    expect(body.notes).toBe('Staff only, made up')
+    expect(body.stripe?.subscription).toMatch(/^sub_change_/)
+    expect(body.changingUntil).toBeUndefined()
+    expect(body).toEqual((await rest('GET', `/${MS}/${id}`, staff)).body)
+  })
+
+  it('a later change of plan turns a cancel off: the member must cancel again to stop it', async () => {
+    const { user, id, sub } = await member()
+    expect((await rest('POST', `/${MS}/${id}/cancel`, user)).status).toBe(200)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
+    const changed = await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })
+    expect(changed.status).toBe(200)
+    expect(changed.body.membership.cancelAtPeriodEnd).toBe(false)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(false)
+    expect((await get(id)).cancelAtPeriodEnd).toBe(false)
+    expect((await rest('POST', `/${MS}/${id}/cancel`, user)).status).toBe(200)
+    expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
+    expect((await get(id)).cancelAtPeriodEnd).toBe(true)
+  })
+})

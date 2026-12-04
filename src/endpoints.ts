@@ -56,6 +56,16 @@ async function ownMembership(req: PayloadRequest, { memberOnly = false } = {}) {
   return visible.totalDocs > 0 ? m : null
 }
 
+/**
+ * The membership as this request's user may read it: what `GET /:id` would answer. The save behind
+ * `change` and `cancel` runs with full access, so its document is never sent. A row the user can't
+ * read comes back as its id alone.
+ */
+async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
+  const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
+  return found ?? { id: saved.id }
+}
+
 /** POST /api/<memberships>/checkout { tier? | pledges?, interval, wall?, successPath?, cancelPath? } → { url } */
 export const checkoutEndpoint: Endpoint = {
   path: '/checkout',
@@ -92,7 +102,7 @@ export const changeEndpoint: Endpoint = {
     if (!m) return json({ error: 'Not found.' }, 404)
     try {
       const b = await body(req)
-      return json({ membership: await changeMembership(req.payload, String(m.id), { tier: b.tier ?? null, pledges: Array.isArray(b.pledges) ? b.pledges : null }) })
+      return json({ membership: await readableAs(req, await changeMembership(req.payload, String(m.id), { tier: b.tier ?? null, pledges: Array.isArray(b.pledges) ? b.pledges : null })) })
     } catch (err) {
       return fail(err)
     }
@@ -107,7 +117,7 @@ export const cancelEndpoint: Endpoint = {
     const m = await ownMembership(req)
     if (!m) return json({ error: 'Not found.' }, 404)
     try {
-      return json({ membership: await cancelMembership(req.payload, String(m.id)) })
+      return json({ membership: await readableAs(req, await cancelMembership(req.payload, String(m.id))) })
     } catch (err) {
       return fail(err)
     }

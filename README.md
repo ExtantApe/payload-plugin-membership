@@ -75,8 +75,8 @@ In Stripe, add a webhook endpoint `https://<your site>/api/memberships/stripe-we
 | Endpoint | Body | Result |
 |---|---|---|
 | `POST /api/memberships/checkout` | `{ tier }` or `{ pledges: [{ category, amount }] }`, `interval` (`month`/`year`), `wall?: { show, name }`, `successPath?`, `cancelPath?` | `{ url }` of Stripe Checkout |
-| `POST /api/memberships/:id/change` | `{ tier }` or `{ pledges }` | the updated membership (from the next invoice) |
-| `POST /api/memberships/:id/cancel` | | cancels at the end of the paid period |
+| `POST /api/memberships/:id/change` | `{ tier }` or `{ pledges }` | the updated membership as the caller can read it (from the next invoice) |
+| `POST /api/memberships/:id/cancel` | | cancels at the end of the paid period; answers with the membership as the caller can read it |
 | `POST /api/memberships/:id/portal` | `{ returnPath? }` | `{ url }` of Stripe's customer portal |
 | `POST /api/memberships/:id/wall` | `{ show, name }` | the member's backers-wall choice. A manager may only send `show: false` |
 
@@ -104,6 +104,13 @@ idempotency key made from the membership, the new plan and the subscription's cu
 same change sent to Stripe twice is one change there. `cancel` sends no key: asking twice does no
 harm. `changeMembership` and `cancelMembership` throw the same 409 to server code. The clash is
 logged at error level with the membership's id.
+
+`change` and `cancel` answer with the membership read again with the caller's own access, so the body is what
+`GET /api/memberships/:id` would give them. A member's answer has no `stripe` ids, no staff `notes` and no
+`changingUntil`; staff get what staff can read, and still never `changingUntil`.
+
+Changing plan after a cancel keeps the membership going. `change` tells Stripe not to cancel at the end of
+the period, so the cancel is lifted, whoever made it, and the member has to cancel again to stop it.
 
 One change of plan or cancel runs at a time for a membership. `change` and `cancel` (staff cancel
 included, it is the same endpoint) hold the membership before they call Stripe and give it back when

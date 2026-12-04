@@ -2,6 +2,27 @@
 
 Newest first.
 
+## 2026-12-04: answers of change and cancel
+
+### Covered
+
+| Promise | Test |
+|---|---|
+| A member never reads Stripe ids, staff notes or `changingUntil`, including in the answer to `change` and `cancel` | `change-same-moment > what change and cancel answer with > cancel/change: a member's 200 body…` |
+| The answer equals what the caller's own `GET /:id` returns | same tests |
+| Staff get what staff can read from a cancel, and never `changingUntil` | `… > cancel: a staff caller gets what staff can read…` |
+| The limited fields are taken from the collection's config, so a new limited field is covered | `… > reads the limited fields from the collection config…` |
+| A change after a cancel lifts the cancel, and the member cancels again to stop it (documented) | `… > a later change of plan turns a cancel off…` |
+
+### Gaps added
+
+- The four tests above. The first three fail on the earlier code and pass now.
+
+### Gaps skipped (and why)
+
+- A staff `change`: staff get 404 on that endpoint, which an earlier test covers.
+- GraphQL, Postgres and SQLite: no harness for them here.
+
 ## 2026-12-04: a cancel and a change of plan at the same moment
 
 Suite: 196 tests in 13 files before, 200 in 13 after. The full suite and the new race tests passed three times in a row.
