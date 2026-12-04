@@ -188,15 +188,13 @@ const samePlan = (m: Doc, plan: Plan) =>
   JSON.stringify((m.pledges ?? []).map((p: Doc) => [idOf(p.category), p.amount])) === JSON.stringify(plan.pledges.map((p) => [p.category, p.amount]))
 
 /**
- * The plan a membership should be given from Stripe, or `null` to leave it alone. Stripe can deliver
- * events late or out of order, so the event only says there may be something to do: the plan is read
- * from the subscription as Stripe holds it now. A plan that names a tier or category that is gone, or
- * one from another site, is left out, and the membership keeps what it has.
+ * The plan a membership should be given from its own subscription as Stripe holds it now (`live`),
+ * or `null` to leave it alone. A plan that names a tier or category that is gone, or one from
+ * another site, is left out, and the membership keeps what it has.
  */
-async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, sub: StripeSubscription): Promise<Doc | null> {
-  const seen = planFrom(sub.metadata)
-  if (!seen || samePlan(m, seen)) return null
-  const plan = planFrom((await stripeOf(o).subscriptions.retrieve(sub.id)).metadata)
+async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, live: StripeSubscription): Promise<Doc | null> {
+  if (!m.stripe?.subscription || m.stripe.subscription !== live.id) return null
+  const plan = planFrom(live.metadata)
   if (!plan || samePlan(m, plan)) return null
   const site = scopeOfRow(o, m)
   const usable = (d: Doc | null) => Boolean(d) && (!o.scopeField || (site !== null && idOf(d![o.scopeField]) === site))
@@ -216,6 +214,32 @@ async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, sub:
 
 /** What a member is told when Stripe took the change and the membership's own save lost to another save made at the same moment. */
 export const WENT_THROUGH_MESSAGE = 'Your change went through with Stripe. Your membership will update shortly.'
+
+/** How long a change of plan may hold a membership. Past this, a claim left by a process that stopped no longer blocks. */
+export const CHANGE_HOLD_MS = 2 * 60 * 1000
+export const CHANGE_IN_PROGRESS_MESSAGE = 'Another change to this membership is in progress. Try again in a moment.'
+
+/**
+ * Claims a membership for one change of plan: a single conditional write that sets `changingUntil`
+ * only when no claim is held or the one held has run out. Returns the value to release with, or
+ * `null` when another change holds it. Outside any transaction, so two claims can't both succeed.
+ */
+async function claimForChange(payload: Payload, o: ResolvedMembership, id: unknown): Promise<string | null> {
+  const now = Date.now()
+  const until = new Date(now + CHANGE_HOLD_MS).toISOString()
+  const free: Where = { or: [{ changingUntil: { exists: false } }, { changingUntil: { equals: null } }, { changingUntil: { less_than: new Date(now).toISOString() } }] }
+  const claimed = await payload.db.updateOne({ collection: o.memberships as CollectionSlug, where: { and: [{ id: { equals: id } }, free] }, data: { changingUntil: until } as never })
+  return claimed ? until : null
+}
+
+/** Gives a claim back, only if it is still this one. A failure here is logged and left to the expiry. */
+async function releaseChange(payload: Payload, o: ResolvedMembership, id: unknown, until: string): Promise<void> {
+  try {
+    await payload.db.updateOne({ collection: o.memberships as CollectionSlug, where: { and: [{ id: { equals: id } }, { changingUntil: { equals: until } }] }, data: { changingUntil: null } as never, returning: false })
+  } catch (err) {
+    payload.logger.warn({ err, membership: String(id) }, 'Membership: a change’s claim on the membership couldn’t be released; it runs out by itself')
+  }
+}
 
 /**
  * Saves a membership after Stripe has already taken the change. When the save loses to another
@@ -244,6 +268,21 @@ export async function changeMembership(payload: Payload, membershipId: string, c
   const scope = o.scopeField ? requireScope(o, idOf(m[o.scopeField])) : null
   const { kind, lines, tier, pledges } = await linesFor(payload, o, { ...choice, interval: m.interval }, scope)
   const stripe = stripeOf(o)
+  // One change of plan at a time: two at once would each swap the same items and Stripe could end
+  // up billing both. A second change is refused here, before Stripe hears of it.
+  const claim = await claimForChange(payload, o, m.id)
+  if (!claim) throw new APIError(CHANGE_IN_PROGRESS_MESSAGE, 409, undefined, true)
+  try {
+    return await changeClaimed(payload, o, stripe, m, { kind, lines, tier, pledges })
+  } finally {
+    await releaseChange(payload, o, m.id, claim)
+  }
+}
+
+async function changeClaimed(payload: Payload, o: ResolvedMembership, stripe: StripeLike, read: Doc, { kind, lines, tier, pledges }: { kind: 'tier' | 'pledge'; lines: Line[]; tier: Doc | null; pledges: { category: string; amount: number }[] }): Promise<Doc> {
+  // Read again now that the claim is held: an earlier change may have finished in between.
+  const m = (await payload.findByID({ collection: o.memberships as CollectionSlug, id: read.id, depth: 1, overrideAccess: true })) as Doc
+  if (!m.stripe?.subscription || m.stripe.subscription !== read.stripe.subscription || m.interval !== read.interval || !['active', 'past_due'].includes(m.status)) throw new APIError('Only a running membership can be changed.', 409, undefined, true)
   const sub = await stripe.subscriptions.retrieve(m.stripe.subscription)
   const plan: Plan = { kind, tier: tier ? String(tier.id) : null, pledges, amount: lines.reduce((sum, l) => sum + l.amount, 0) }
   // The same change sent twice against the same subscription items is one change to Stripe.
@@ -393,12 +432,23 @@ export async function handleStripeEvent(payload: Payload, event: StripeEvent): P
     }
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted': {
-      const sub = obj as unknown as StripeSubscription
-      const m = (await findBy(payload, o, { 'stripe.subscription': { equals: sub.id } })) ?? (sub.metadata?.membership ? await findBy(payload, o, { id: { equals: sub.metadata.membership } }) : undefined)
-      if (!m) return 'ignored'
+      const named = obj as unknown as StripeSubscription
+      // Only the membership that already holds this subscription: an event for any other
+      // subscription changes nothing, whatever its metadata says.
+      const m = typeof named.id === 'string' && named.id !== '' ? await findBy(payload, o, { 'stripe.subscription': { equals: named.id } }) : undefined
+      if (!m || m.stripe?.subscription !== named.id) return 'ignored'
+      // Stripe can deliver an update late or out of order, so an update only says something may have
+      // changed: the status, the cancel flag, the period end and the plan are read from the
+      // subscription as Stripe holds it now. A deleted subscription is final, and is taken as sent.
+      let sub = named
+      if (event.type === 'customer.subscription.updated') {
+        const live = await stripeOf(o).subscriptions.retrieve(named.id)
+        if (!live || live.id !== named.id || typeof live.status !== 'string') return 'ignored'
+        sub = live
+      }
       const status = event.type === 'customer.subscription.deleted' ? 'canceled' : statusFrom(sub.status)
       const end = periodEndOf(sub as unknown as Doc)
-      // A change of plan whose own save didn't land is brought in from the subscription here.
+      // A change of plan whose own save didn't land is brought in here.
       const plan = event.type === 'customer.subscription.updated' ? await planToApply(payload, o, m, sub) : null
       await setMembership(payload, o, m, {
         ...(plan ?? {}),

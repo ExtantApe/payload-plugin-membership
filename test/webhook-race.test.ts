@@ -156,8 +156,11 @@ describe('the same invoice webhook arriving twice at once', () => {
   it('subscription events and staff edits saved at the same moment as invoices never write back an older total', async () => {
     const { membership, sub } = await member()
     let expected = 0
+    // Subscription updates are read from Stripe as it stands, so the fake carries what these events say.
+    subs.set(sub, { ...subs.get(sub)!, status: 'active' })
     for (let round = 0; round < 8; round++) {
       const invoices = [300, 400, 500].map((amount, i) => (expected += amount, deliver(event('invoice.paid', { id: `in_mixed_${seq}_${round}_${i}`, subscription: sub, amount_paid: amount, currency: 'usd', created: 1_800_000_000 + round }))))
+      subs.set(sub, { ...subs.get(sub)!, cancel_at_period_end: round % 2 === 1, items: { data: [{ id: `si_${sub}`, current_period_end: 1_900_000_000 + round }] } })
       const others = [
         deliver(event('customer.subscription.updated', { id: sub, status: 'active', cancel_at_period_end: round % 2 === 1, items: { data: [{ id: `si_${sub}`, current_period_end: 1_900_000_000 + round }] } })),
         deliver(event('customer.subscription.updated', { id: sub, status: 'active', items: { data: [] } })),

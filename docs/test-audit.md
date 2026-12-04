@@ -2,6 +2,18 @@
 
 Newest first.
 
+## 2026-12-04: one change of plan at a time, and what a subscription event may write
+
+Suite: 189 tests in 13 files before, 196 in 13 after. The full suite passed three times in a row.
+
+Promises: two changes of plan to one membership never both reach Stripe; a refused change sends Stripe nothing and stores nothing; a hold can't outlive its two minutes; a late older event can't undo a cancel or bring back an older status; a subscription event writes only to the membership that holds that subscription.
+
+Covered by `test/change-same-moment.test.ts`. The overlap is real in each case: the first change is held inside its call to Stripe while the second is sent, and two different changes are also sent in parallel for eight rounds. Each refusal checks the status, the message, that no Stripe call was made and that the record equals what it was. The parallel rounds check one Stripe update, the one item the subscription bills, and the record before and after the webhook. A running hold refuses and a lapsed one doesn't. The hold is given back after a clash and after a Stripe failure. The field can't be set or read over REST. After a cancel, an older event leaves the record equal apart from `updatedAt`. Status and period end come from Stripe when the event disagrees. An event for another subscription that names the membership, updated or deleted, changes nothing.
+
+Gaps added: the earlier test of the same change sent twice at once expected two calls to Stripe with one applied. It now expects one call and a 409 for the second. `test/webhook-race.test.ts` sets the fake's subscription to what its events say, since updates are now read from Stripe.
+
+Gaps skipped: the hold on Postgres and SQLite, a change and a cancel at the same moment, and a Stripe call that outlasts the hold. The idempotency key's replay is no longer reached by two requests, since the second is refused first; the key's format and that it differs per change are still checked. Real Stripe is out of reach here.
+
 ## 2026-12-04: a change of plan or a cancel that meets another save
 
 Suite: 177 tests in 12 files before, 189 in 13 after. The full suite passed three times in a row.

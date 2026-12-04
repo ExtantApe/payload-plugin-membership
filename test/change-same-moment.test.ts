@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, handleEndpoints, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { WENT_THROUGH_MESSAGE } from '../src/api.js'
+import { CHANGE_HOLD_MS, CHANGE_IN_PROGRESS_MESSAGE, WENT_THROUGH_MESSAGE } from '../src/api.js'
 import { membershipPlugin } from '../src/index.js'
 import { fakeStripe } from './fake-stripe.js'
 
@@ -54,8 +54,18 @@ const subscriptionEvent = (sub: string) => webhook(event('customer.subscription.
 const get = (id: unknown) => payload.findByID({ collection: MS as never, id: id as string, depth: 0 }) as Promise<Doc>
 /** The part of a membership a change of plan sets. */
 const planOf = (m: Doc) => ({ kind: m.kind, tier: m.tier ?? null, pledges: (m.pledges ?? []).map((p: Doc) => [String(p.category), p.amount]), amount: m.amount })
-// A membership without the time of its last save, which every webhook moves.
-const stored = ({ updatedAt: _, ...rest }: Doc) => rest
+// A membership without the time of its last save, which every webhook moves, and without the hold a
+// change of plan takes and gives back.
+const stored = ({ updatedAt: _, changingUntil: __, ...rest }: Doc) => rest
+/** Whether a change of plan holds the membership now. */
+const held = async (id: unknown) => {
+  const until = (await get(id)).changingUntil
+  return Boolean(until) && new Date(until).getTime() > Date.now()
+}
+/** Sets or clears the hold directly, as the plugin's own claim writes it. */
+const setHold = (id: unknown, until: Date | null) => payload.db.updateOne({ collection: MS as never, id: id as string, data: { changingUntil: until ? until.toISOString() : null } as never, returning: false })
+/** What the subscription in the fake bills now, in cents. */
+const billed = (sub: string) => (subs.get(sub)!.items.data as Doc[]).map((i) => i.price?.unit_amount)
 const updates = (sub: string) => calls.filter((c) => c.what === 'update' && c.params.id === sub)
 
 let staff: Doc
@@ -177,9 +187,12 @@ describe('a change of plan whose save meets another save at the same moment', ()
       expect(subs.get(sub)!.metadata.membership).toBe(id)
       // Nothing of the refused save is stored: the record is exactly as the other save left it, on the old plan.
       const after = await get(id)
-      expect(after).toEqual(committed)
+      expect(stored(after)).toEqual(stored(committed))
       expect(planOf(after)).toEqual(friendPlan)
       expect(after.label).toMatch(/Friend$/)
+      // The hold was there while the change ran and is given back after the clash.
+      expect(committed.changingUntil).toBeTruthy()
+      expect(after.changingUntil ?? null).toBeNull()
       // The clash is logged at error with the membership's id.
       expect(logged.mock.calls.some(([first]) => (first as Doc)?.membership === id && Boolean((first as Doc).err))).toBe(true)
     } finally {
@@ -202,7 +215,8 @@ describe('a change of plan whose save meets another save at the same moment', ()
     expect(planOf(committed)).toEqual(goldPlan())
     expect(answer.status, JSON.stringify(answer.body)).toBe(409)
     expect(answer.body).toEqual({ error: WENT_THROUGH_MESSAGE })
-    expect(await get(id)).toEqual(committed)
+    expect(stored(await get(id))).toEqual(stored(committed))
+    expect(await held(id)).toBe(false)
     expect(updates(sub)).toHaveLength(1)
     // The event again, after the clash, leaves it as it is.
     await subscriptionEvent(sub)
@@ -228,35 +242,147 @@ describe('a change of plan whose save meets another save at the same moment', ()
     expect(planOf(await get(id))).toEqual(goldPlan())
   })
 
-  it('the same change sent twice at once is one change to Stripe, and each answer is 200 or 409', async () => {
-    for (let round = 0; round < 4; round++) {
-      const { user, id, sub } = await member()
-      // Both requests read the subscription before either changes it.
-      let waiting = 0
-      let open!: () => void
-      const both = new Promise<void>((r) => (open = r))
-      hooks.beforeUpdate = () => (++waiting === 2 && open(), both)
-      let results
+  /** Holds the first change inside its call to Stripe, runs `during`, then lets it go. */
+  async function whileChanging(first: () => Promise<{ status: number; body: Doc }>, during: () => Promise<void>) {
+    let reached!: () => void
+    let release!: () => void
+    const atStripe = new Promise<void>((r) => (reached = r))
+    const go = new Promise<void>((r) => (release = r))
+    hooks.beforeUpdate = () => (reached(), go)
+    try {
+      const running = first()
+      await atStripe
       try {
-        results = await Promise.all([0, 1].map(() => rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })))
+        await during()
       } finally {
-        hooks.beforeUpdate = undefined
+        release()
       }
-      const statuses = results.map((r) => r.status)
-      for (const r of results) {
-        expect([200, 409], JSON.stringify(statuses)).toContain(r.status)
-        if (r.status === 409) expect(r.body).toEqual({ error: WENT_THROUGH_MESSAGE })
-      }
-      expect(statuses).toContain(200)
-      const sent = updates(sub)
-      expect(sent).toHaveLength(2)
-      expect(sent[0]!.key).toBe(sent[1]!.key)
-      expect(sent.map((c) => c.applied)).toEqual([true, false])
-      expect(subs.get(sub)!.items.data).toHaveLength(1)
+      return await running
+    } finally {
+      hooks.beforeUpdate = undefined
+    }
+  }
+
+  it('a second change while one is at Stripe answers 409 with nothing sent to Stripe, whether it is the same change or a different one', async () => {
+    const pledges = [{ category: String(categories[0]!.id), amount: 700 }]
+    for (const second of [{ tier: String(gold.id) }, { pledges }]) {
+      const { user, id, sub } = await member()
+      const first = await whileChanging(
+        () => rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) }),
+        async () => {
+          expect(await held(id)).toBe(true)
+          const before = await get(id)
+          const sent = calls.length
+          const r = await rest('POST', `/${MS}/${id}/change`, user, second)
+          expect(r.status, JSON.stringify(r.body)).toBe(409)
+          expect(r.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+          // Refused before Stripe: no call of any kind, and the record is as it was.
+          expect(calls).toHaveLength(sent)
+          expect(await get(id)).toEqual(before)
+        },
+      )
+      expect(first.status, JSON.stringify(first.body)).toBe(200)
+      expect(updates(sub)).toHaveLength(1)
+      expect(updates(sub)[0]!.applied).toBe(true)
+      expect(billed(sub)).toEqual([2500])
       expect(planOf(await get(id))).toEqual(goldPlan())
+      expect(await held(id)).toBe(false)
       await subscriptionEvent(sub)
       expect(planOf(await get(id))).toEqual(goldPlan())
+      // With the first one done, the other change goes through.
+      const later = await rest('POST', `/${MS}/${id}/change`, user, { pledges })
+      expect(later.status, JSON.stringify(later.body)).toBe(200)
+      expect(billed(sub)).toEqual([700])
+      expect(planOf(await get(id))).toEqual({ kind: 'pledge', tier: null, pledges: [[pledges[0]!.category, 700]], amount: 700 })
     }
+    expect(CHANGE_IN_PROGRESS_MESSAGE).toBe('Another change to this membership is in progress. Try again in a moment.')
+  })
+
+  it('two different changes sent at the same moment give exactly one change at Stripe, and the record matches it', async () => {
+    const pledges = [{ category: String(categories[1]!.id), amount: 700 }]
+    const pledgePlan = { kind: 'pledge', tier: null, pledges: [[pledges[0]!.category, 700]], amount: 700 }
+    const won = new Set<number>()
+    for (let round = 0; round < 8; round++) {
+      const { user, id, sub } = await member()
+      const bodies = round % 2 ? [{ pledges }, { tier: String(gold.id) }] : [{ tier: String(gold.id) }, { pledges }]
+      const results = await Promise.all(bodies.map((b) => rest('POST', `/${MS}/${id}/change`, user, b)))
+      const statuses = results.map((r) => r.status)
+      expect([...statuses].sort(), JSON.stringify(results.map((r) => r.body))).toEqual([200, 409])
+      expect(results.find((r) => r.status === 409)!.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+      const sent = updates(sub)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.applied).toBe(true)
+      // Stripe bills one plan, and it is the one on the record.
+      const winner = 'tier' in bodies[statuses.indexOf(200)]! ? goldPlan() : pledgePlan
+      won.add(winner.amount)
+      expect(billed(sub)).toEqual([winner.amount])
+      expect(planOf(await get(id))).toEqual(winner)
+      expect(await held(id)).toBe(false)
+      await subscriptionEvent(sub)
+      expect(planOf(await get(id))).toEqual(winner)
+    }
+    expect(won.size).toBeGreaterThan(0)
+  })
+
+  it('a hold still running refuses a change; one past its time doesn’t block', async () => {
+    const { user, id, sub, friendPlan } = await member()
+    // Held, as a change in another process would hold it.
+    await setHold(id, new Date(Date.now() + CHANGE_HOLD_MS))
+    const before = await get(id)
+    const sent = calls.length
+    const refused = await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409)
+    expect(refused.body).toEqual({ error: CHANGE_IN_PROGRESS_MESSAGE })
+    expect(calls).toHaveLength(sent)
+    expect(await get(id)).toEqual(before)
+    expect(planOf(before)).toEqual(friendPlan)
+    // The refused change didn't take the other change's hold away.
+    expect(await held(id)).toBe(true)
+    // Left behind by a process that stopped: once its time is up it no longer blocks.
+    await setHold(id, new Date(Date.now() - 1000))
+    const ok = await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200)
+    expect(updates(sub)).toHaveLength(1)
+    expect(planOf(await get(id))).toEqual(goldPlan())
+    expect((await get(id)).changingUntil ?? null).toBeNull()
+    expect(CHANGE_HOLD_MS).toBeLessThanOrEqual(5 * 60 * 1000)
+  })
+
+  it('the hold is given back when Stripe refuses the change or the choice is bad, and nobody can set it through the API', async () => {
+    const { user, id, sub, friendPlan } = await member()
+    hooks.beforeUpdate = () => Promise.reject(new Error('Made-up Stripe outage'))
+    try {
+      const failed = await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })
+      expect(failed.status).toBe(500)
+      expect(failed.body).toEqual({ error: 'Something went wrong.' })
+    } finally {
+      hooks.beforeUpdate = undefined
+    }
+    expect((await get(id)).changingUntil ?? null).toBeNull()
+    expect(planOf(await get(id))).toEqual(friendPlan)
+    const bad = await rest('POST', `/${MS}/${id}/change`, user, { tier: '0123456789abcdef01234567' })
+    expect(bad.status).toBe(400)
+    expect((await get(id)).changingUntil ?? null).toBeNull()
+    // Staff can't set a hold, and it isn't shown.
+    const until = new Date(Date.now() + CHANGE_HOLD_MS).toISOString()
+    const patched = await rest('PATCH', `/${MS}/${id}`, staff, { changingUntil: until, notes: 'A note with a hold' })
+    expect(patched.status).toBe(200)
+    expect((await get(id)).changingUntil ?? null).toBeNull()
+    expect((await get(id)).notes).toBe('A note with a hold')
+    await setHold(id, new Date(Date.now() + CHANGE_HOLD_MS))
+    for (const who of [staff, user]) {
+      const seen = await rest('GET', `/${MS}/${id}`, who)
+      expect(seen.status).toBe(200)
+      expect('changingUntil' in seen.body).toBe(false)
+    }
+    // A staff save while it is held leaves the hold as it is.
+    expect((await rest('PATCH', `/${MS}/${id}`, staff, { notes: 'Another note' })).status).toBe(200)
+    expect(await held(id)).toBe(true)
+    await setHold(id, null)
+    expect((await rest('POST', `/${MS}/${id}/change`, user, { tier: String(gold.id) })).status).toBe(200)
+    // The change Stripe refused never took effect, so this is the only one it holds.
+    expect(updates(sub).filter((c) => c.applied)).toHaveLength(1)
+    expect(billed(sub)).toEqual([2500])
   })
 
   it('a different change, another membership or new subscription items each get their own idempotency key', async () => {
@@ -315,6 +441,77 @@ describe('a cancel whose save meets another save at the same moment', () => {
     expect(answer.status, JSON.stringify(answer.body)).toBe(409)
     expect(await get(id)).toEqual(committed)
     expect(updates(sub)).toHaveLength(1)
+  })
+})
+
+describe('an older event that arrives late', () => {
+  it('doesn’t undo a cancel: the membership stays cancelling', async () => {
+    const { user, id, sub } = await member()
+    const older = structuredClone(subs.get(sub)!)
+    expect(older.cancel_at_period_end).not.toBe(true)
+    expect((await rest('POST', `/${MS}/${id}/cancel`, user)).status).toBe(200)
+    const before = await get(id)
+    expect(before.cancelAtPeriodEnd).toBe(true)
+    for (const late of [older, { ...older, cancel_at_period_end: false }]) {
+      const r = await webhook(event('customer.subscription.updated', late))
+      expect([r.status, r.body.result]).toEqual([200, 'handled'])
+      expect(stored(await get(id))).toEqual(stored(before))
+    }
+    expect(updates(sub)).toHaveLength(1)
+  })
+
+  it('takes the status and the period end Stripe holds now, whatever the event says', async () => {
+    const { id, sub } = await member()
+    const older = structuredClone(subs.get(sub)!)
+    subs.set(sub, { ...subs.get(sub)!, status: 'past_due', cancel_at_period_end: true, items: { data: [{ id: `si_${sub}`, current_period_end: 1_950_000_000 }] } })
+    const r = await webhook(event('customer.subscription.updated', { ...older, status: 'active', cancel_at_period_end: false }))
+    expect(r.body.result).toBe('handled')
+    expect(await get(id)).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: true, currentPeriodEnd: new Date(1_950_000_000 * 1000).toISOString() })
+  })
+
+  it('an update for a subscription Stripe no longer has changes nothing', async () => {
+    const { id, sub } = await member()
+    const last = structuredClone(subs.get(sub)!)
+    const before = await get(id)
+    subs.delete(sub)
+    try {
+      const r = await webhook(event('customer.subscription.updated', { ...last, status: 'canceled', cancel_at_period_end: true }))
+      expect([r.status, r.body.result]).toEqual([200, 'ignored'])
+      expect(await get(id)).toEqual(before)
+    } finally {
+      subs.set(sub, last)
+    }
+  })
+})
+
+describe('an event for another subscription', () => {
+  it('changes nothing on a membership it names: no plan, no status, no cancel', async () => {
+    const { id, sub, friendPlan } = await member()
+    const before = await get(id)
+    const other = `sub_other_${seq}`
+    const theirs = {
+      id: other,
+      status: 'canceled',
+      cancel_at_period_end: true,
+      customer: 'cus_other',
+      items: { data: [{ id: `si_${other}`, current_period_end: 1_999_999_999 }] },
+      metadata: { membership: id, membershipPlan: JSON.stringify({ k: 'tier', t: String(gold.id), p: [], a: 2500 }) },
+    }
+    subs.set(other, theirs)
+    for (const type of ['customer.subscription.updated', 'customer.subscription.deleted']) {
+      const r = await webhook(event(type, structuredClone(theirs)))
+      expect([r.status, r.body.result], type).toEqual([200, 'ignored'])
+      const after = await get(id)
+      expect(after, type).toEqual(before)
+      expect(planOf(after)).toEqual(friendPlan)
+      expect(after.stripe.subscription).toBe(sub)
+    }
+    // An event with no subscription id is left alone as well.
+    const r = await webhook(event('customer.subscription.updated', { status: 'canceled', metadata: theirs.metadata }))
+    expect(r.body.result).toBe('ignored')
+    expect(await get(id)).toEqual(before)
+    // The membership's own subscription still reaches it.
+    expect((await subscriptionEvent(sub)).body.result).toBe('handled')
   })
 })
 

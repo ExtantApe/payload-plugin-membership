@@ -101,9 +101,23 @@ subscription carries a plan there, that plan is what the membership follows, so 
 `change` or `changeMembership`. A plan that names a tier or category that no longer exists, or one
 from another site, is left out and the membership keeps what it has. `change` also sends Stripe an
 idempotency key made from the membership, the new plan and the subscription's current items, so the
-same change sent twice at once is one change to Stripe. `cancel` sends no key: asking twice does no
+same change sent to Stripe twice is one change there. `cancel` sends no key: asking twice does no
 harm. `changeMembership` and `cancelMembership` throw the same 409 to server code. The clash is
 logged at error level with the membership's id.
+
+One change of plan runs at a time for a membership. `change` holds the membership before it calls
+Stripe and gives it back when it is done. A second change sent meanwhile answers 409 with
+`Another change to this membership is in progress. Try again in a moment.` Nothing is sent to Stripe
+for it and nothing is stored, so it is safe to send again. The hold lasts two minutes at most, so a
+process that stops halfway can't leave a membership stuck. It lives in a hidden `changingUntil` field
+that only the plugin writes. `cancel` doesn't take the hold.
+
+On `customer.subscription.updated` the webhook reads the subscription from Stripe and takes the
+status, `cancelAtPeriodEnd`, the period end and the plan from what Stripe holds at that moment. The
+event's own copy isn't used, so an older event that arrives late can't undo a cancel or bring an
+older plan back. A subscription event reaches only the membership that already holds that
+subscription's id, which `checkout.session.completed` sets. An event for any other subscription is
+ignored.
 
 ## Options
 
