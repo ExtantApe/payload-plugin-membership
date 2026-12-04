@@ -108,6 +108,7 @@ logged at error level with the membership's id.
 `change` and `cancel` answer with the membership read again with the caller's own access, so the body is what
 `GET /api/memberships/:id` would give them. A member's answer has no `stripe` ids, no staff `notes` and no
 `changingUntil`; staff get what staff can read, and still never `changingUntil`.
+If that read finds nothing, or the host's read access throws, the answer is still 200 with just the id, because the change has been made by then.
 
 Changing plan after a cancel keeps the membership going. `change` tells Stripe not to cancel at the end of
 the period, so the cancel is lifted, whoever made it, and the member has to cancel again to stop it.

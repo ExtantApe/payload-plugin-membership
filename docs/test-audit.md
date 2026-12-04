@@ -2,6 +2,24 @@
 
 Newest first.
 
+## 2026-12-04: a read that throws after change or cancel
+
+### Covered
+
+| Promise | Test |
+|---|---|
+| When the host's read access throws while the answer is built, `change` and `cancel` answer 200 with only the id, Stripe and the record are changed, and no hold is left | `change-same-moment > what change and cancel answer with > cancel/change: a read access that throws on the re-read…` |
+
+### Gaps added
+
+- The two tests above. Both fail on the earlier code (500) and pass now.
+
+### Gaps skipped (and why)
+
+- A throw before the change (the ownership check): unchanged, and still answers as before.
+- The error log line: a message, not a promise.
+- GraphQL, Postgres and SQLite: no harness for them here.
+
 ## 2026-12-04: answers of change and cancel
 
 ### Covered
