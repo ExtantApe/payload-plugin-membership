@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: none.**
+
+### Fixed
+
+- The log lines for a failed `scopeOf`, a failed re-read after `change` or `cancel`, and a failed webhook now hold the error's name only, cut to 60 characters. The webhook line used to carry the whole error.
+- The two log lines in `change` and `cancel` that were still written directly now go through the same safe wrapper: the one for a claim that couldn't be given back, and the one for a save that lost to another save after Stripe took the change. A logger that throws no longer turns a 200 into a 500 or the 409 "went through with Stripe" into a 500. The line for a plan on the subscription that names a tier or category that isn't available is wrapped too. Every logger call in the plugin now goes through that wrapper.
+- Control characters (line breaks, escape codes and the rest of C0, DEL and C1) are dropped from the error's name before it is cut to 60 characters, so a name can't fake a second log line.
+- Reading the error's name or calling the logger can no longer make those paths throw. `change` and `cancel` always answer 200 with `{ "membership": { "id" } }` once Stripe and the record have changed, even when the error's `name` getter throws or the logger throws.
+
+### Tested
+
+- `change` and `cancel` with a re-read that throws an error whose `name` getter throws, with a logger that throws, and with a 500-character name: 200 with only the id, Stripe changed once, and the logged text has `Error` or the first 60 characters. The log assertions now check the raw logger arguments.
+- A webhook whose handling throws: 500, and the raw logger arguments are the error's name and the event type, with no error object and no message. 
+- `change` and `cancel` with a logger that throws while a failed claim release is logged, and while a lost save is logged: the same status and body as with a working logger, Stripe changed once, and the release is still tried. Error names with line breaks, escape codes and other control characters, with and without a long run after them. The suite is 222 tests (214 before). Not tested: GraphQL, Postgres and SQLite, a logger that throws on the webhook path and on `scopeOf` (same wrapper, no test of their own), and the log line for a plan that names an unavailable tier or category.
+
 ## 0.5.5 (2026-12-04)
 
 **Security release: no. Host action: none.**

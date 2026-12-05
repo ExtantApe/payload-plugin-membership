@@ -2,6 +2,7 @@ import type { CollectionSlug, Endpoint, PayloadRequest } from 'payload'
 
 import { membershipRole, wallShowChange } from './access.js'
 import { cancelMembership, changeMembership, handleStripeEvent, knownScope, membershipOf, portalLink, startCheckout } from './api.js'
+import { logSafely, nameOf } from './log.js'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const fail = (err: unknown) => {
@@ -24,7 +25,7 @@ async function siteOf(req: PayloadRequest): Promise<string | null> {
   try {
     return knownScope(await o.scopeOf(req))
   } catch (err) {
-    req.payload.logger.warn(`Membership: scopeOf failed (${err instanceof Error ? err.name : typeof err}); treated as no site`)
+    logSafely(req.payload, 'warn', `Membership: scopeOf failed (${nameOf(err)}); treated as no site`)
     return null
   }
 }
@@ -67,7 +68,7 @@ async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
     const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
     return found ?? { id: saved.id }
   } catch (err) {
-    req.payload.logger.error(`Membership: re-reading ${String(saved.id)} for the answer failed (${err instanceof Error ? err.name : typeof err}); answering with its id`)
+    logSafely(req.payload, 'error', `Membership: re-reading ${String(saved.id)} for the answer failed (${nameOf(err)}); answering with its id`)
     return { id: saved.id }
   }
 }
@@ -190,7 +191,7 @@ export const webhookEndpoint: Endpoint = {
     try {
       return json({ received: true, result: await handleStripeEvent(req.payload, event) })
     } catch (err) {
-      req.payload.logger.error({ err, event: event.type }, 'Membership webhook failed')
+      logSafely(req.payload, 'error', { errorName: nameOf(err), event: event.type }, 'Membership webhook failed')
       return json({ error: 'Failed.' }, 500) // Stripe retries
     }
   },

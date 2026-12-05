@@ -2,6 +2,31 @@
 
 Newest first.
 
+## 2026-12-04: log lines hold the error's name only, and never throw
+
+### Covered
+
+| Promise | Test |
+|---|---|
+| A throw while reading the error's name (a getter) still gives 200 with just the id after `change` or `cancel`, logged as `Error` | `change-same-moment > what change and cancel answer with > cancel/change: an error whose name getter throws…` |
+| A logger that throws still gives 200 with just the id | `… > cancel/change: a logger that throws…` |
+| A name longer than 60 characters is logged cut to 60 | `… > cancel/change: an error with a very long name…` |
+| The re-read log call is one string with the id and the name, with no error object (raw arguments) | `… > cancel/change: a read access that throws on the re-read…` |
+| A failed webhook logs the error's name and the event type, with no error object or message | `membership > webhook endpoint > when applying an event fails…` |
+
+### Gaps added
+
+- The seven tests above. The six new ones in `change-same-moment` and the webhook one fail on the earlier code and pass now.
+
+### Round two
+
+- Every logger call now uses the one wrapper (`src/log.ts`). Added for `change` and `cancel`: a logger that throws while a failed claim release is logged (200, same body shape as a working logger), and while a lost save is logged (the same 409 body), plus error names with control characters (line breaks, escape codes, a name of control characters only). The eight new tests fail on the code before this round (the two release tests and the two lost-save tests answer 500, the four name tests log the raw name) and pass now.
+
+### Gaps skipped (and why)
+
+- A logger that throws on the webhook path, on `scopeOf` and on the unavailable-plan line: the same helper serves them, and the cases above cover it.
+- GraphQL, Postgres and SQLite: no harness for them here.
+
 ## 2026-12-04: a read that throws after change or cancel
 
 ### Covered
