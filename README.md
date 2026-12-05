@@ -108,7 +108,7 @@ logged at error level with the membership's id.
 `change` and `cancel` answer with the membership read again with the caller's own access, so the body is what
 `GET /api/memberships/:id` would give them. A member's answer has no `stripe` ids, no staff `notes` and no
 `changingUntil`; staff get what staff can read, and still never `changingUntil`.
-If that read finds nothing, or the host's read access throws, the answer is still 200 with just the id, because the change has been made by then. The log line for that throw, for a failed `scopeOf` and for a failed webhook holds the error's name only (cut to 60 characters), never its message. A logger that throws doesn't change the answer.
+If that read finds nothing, or the host's read access throws, the answer is still 200 with just the id, because the change has been made by then. The log line for that throw, for a failed `scopeOf` and for a failed webhook holds the error's name only (control characters dropped, then cut to 60 characters), never its message. Every log call in the plugin goes through one wrapper, so a logger that throws doesn't change the answer, including a 409 after Stripe has taken a change and a cancel whose claim couldn't be released.
 
 Changing plan after a cancel keeps the membership going. `change` tells Stripe not to cancel at the end of
 the period, so the cancel is lifted, whoever made it, and the member has to cancel again to stop it.

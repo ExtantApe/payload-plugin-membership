@@ -790,6 +790,36 @@ describe('what change and cancel answer with', () => {
     expect(body).toEqual((await rest('GET', `/${MS}/${id}`, staff)).body)
   })
 
+  for (const action of ['cancel', 'change'] as const) {
+    const nameLogged = async (name: string) => {
+      const { user, id } = await member()
+      const logged = vi.spyOn(payload.logger, 'error')
+      readThrows = true
+      readError = () => Object.assign(new Error('made-up message'), { name })
+      try {
+        const res = await rest('POST', `/${MS}/${id}/${action}`, user, action === 'change' ? { tier: String(gold.id) } : undefined)
+        expect(res.status).toBe(200)
+        return { id, lines: logged.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('re-reading')) }
+      } finally {
+        readThrows = false
+        readError = null
+        logged.mockRestore()
+      }
+    }
+
+    it(`${action}: line breaks and escape codes in an error's name are dropped from the log line`, async () => {
+      const { id, lines } = await nameLogged('Fake\r\nERROR second line \u001b[31mred\u001b[0m\u0085\u007f\u009b!')
+      expect(lines).toEqual([`Membership: re-reading ${id} for the answer failed (FakeERROR second line [31mred[0m!); answering with its id`])
+    })
+
+    it(`${action}: control characters are dropped before the 60-character cut, and a name of nothing else is logged as Error`, async () => {
+      const first = await nameLogged(`\n\u001b${'N'.repeat(100)}`)
+      expect(first.lines).toEqual([`Membership: re-reading ${first.id} for the answer failed (${'N'.repeat(60)}); answering with its id`])
+      const second = await nameLogged('\n\r\u001b\u0085')
+      expect(second.lines).toEqual([`Membership: re-reading ${second.id} for the answer failed (Error); answering with its id`])
+    })
+  }
+
   it('a later change of plan turns a cancel off: the member must cancel again to stop it', async () => {
     const { user, id, sub } = await member()
     expect((await rest('POST', `/${MS}/${id}/cancel`, user)).status).toBe(200)
@@ -803,4 +833,62 @@ describe('what change and cancel answer with', () => {
     expect(subs.get(sub)!.cancel_at_period_end).toBe(true)
     expect((await get(id)).cancelAtPeriodEnd).toBe(true)
   })
+})
+
+describe('a logger that throws on the paths after Stripe has changed', () => {
+  // Each case runs twice, with a working logger and with one that throws, and the two answers must match.
+  const choice = (action: 'cancel' | 'change') => (action === 'change' ? { tier: String(gold.id) } : undefined)
+
+  for (const action of ['cancel', 'change'] as const) {
+    const releaseFails = async (breakLogger: boolean) => {
+      const { user, id, sub } = await member()
+      const warned = vi.spyOn(payload.logger, 'warn')
+      if (breakLogger) warned.mockImplementation(() => { throw new Error('The logger broke') })
+      const original = payload.db.updateOne.bind(payload.db)
+      // Only the write that gives the claim back fails.
+      const write = vi.spyOn(payload.db, 'updateOne').mockImplementation(((args: Doc) => (args.data?.changingUntil === null ? Promise.reject(new Error('Made-up database outage')) : original(args as never))) as never)
+      try {
+        const res = await rest('POST', `/${MS}/${id}/${action}`, user, choice(action))
+        const releaseLogs = warned.mock.calls.filter((c) => String(c[1]).includes('claim on the membership'))
+        return { res, id, releaseLogs: releaseLogs.length, applied: updates(sub).filter((c) => c.applied).length }
+      } finally {
+        write.mockRestore()
+        warned.mockRestore()
+        await setHold(id, null)
+      }
+    }
+
+    it(`${action}: a logger that throws while a failed release is logged gives the same answer as a working one, and the release was still tried`, async () => {
+      const working = await releaseFails(false)
+      const broken = await releaseFails(true)
+      expect(working.res.status, JSON.stringify(working.res.body)).toBe(200)
+      expect(working.releaseLogs).toBe(1)
+      expect(broken.releaseLogs).toBe(1)
+      expect(broken.res.status, JSON.stringify(broken.res.body)).toBe(working.res.status)
+      expect(Object.keys(broken.res.body)).toEqual(Object.keys(working.res.body))
+      expect(broken.applied).toBe(working.applied)
+    })
+
+    it(`${action}: a logger that throws while a lost save is logged gives the same 409 as a working one`, async () => {
+      const run = async (breakLogger: boolean) => {
+        const { user, id, sub } = await member()
+        const logged = vi.spyOn(payload.logger, 'error')
+        if (breakLogger) logged.mockImplementation(() => { throw new Error('The logger broke') })
+        try {
+          const { answer } = await clash(id, () => rest('POST', `/${MS}/${id}/${action}`, user, choice(action)), staffNote(id, 'Note during the change'))
+          return { answer, called: logged.mock.calls.length, applied: updates(sub).filter((c) => c.applied).length, held: await held(id) }
+        } finally {
+          logged.mockRestore()
+        }
+      }
+      const working = await run(false)
+      const broken = await run(true)
+      expect(working.answer.status, JSON.stringify(working.answer.body)).toBe(409)
+      expect(working.answer.body).toEqual({ error: WENT_THROUGH_MESSAGE })
+      expect(broken.called).toBe(1)
+      expect(broken.answer).toEqual(working.answer)
+      expect(broken.applied).toBe(working.applied)
+      expect(broken.held).toBe(false)
+    })
+  }
 })

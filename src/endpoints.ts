@@ -2,6 +2,7 @@ import type { CollectionSlug, Endpoint, PayloadRequest } from 'payload'
 
 import { membershipRole, wallShowChange } from './access.js'
 import { cancelMembership, changeMembership, handleStripeEvent, knownScope, membershipOf, portalLink, startCheckout } from './api.js'
+import { logSafely, nameOf } from './log.js'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const fail = (err: unknown) => {
@@ -14,28 +15,6 @@ const origin = (req: PayloadRequest) => membershipOf(req.payload).publicURL ?? r
 const path = (p: unknown, fallback: string) => (typeof p === 'string' && /^\/(?!\/)/.test(p) ? p : fallback)
 
 /**
- * The error's name for a log line, and nothing else of it. The name is host-controlled, so it is cut
- * to 60 characters, and reading it can throw (a getter, a Proxy), so a failure gives "Error".
- */
-const nameOf = (err: unknown): string => {
-  try {
-    const name = err instanceof Error ? err.name : typeof err
-    return typeof name === 'string' && name ? name.slice(0, 60) : 'Error'
-  } catch {
-    return 'Error'
-  }
-}
-/** Logs without ever throwing: a broken logger must not turn a change that was made into a 500. */
-const logSafely = (req: PayloadRequest, level: 'error' | 'warn', ...args: unknown[]) => {
-  try {
-    const logger = req.payload.logger
-    ;(logger[level] as (...a: unknown[]) => void).call(logger, ...args)
-  } catch {
-    // Nothing more to do: the answer matters more than the line.
-  }
-}
-
-/**
  * The request's site, from `scopeOf`: a non-empty string, or `null` for anything else. A throw or
  * rejection counts as no site, so the caller refuses as it would for an unknown site. Only the
  * error's name is logged: its message could carry the host's request details.
@@ -46,7 +25,7 @@ async function siteOf(req: PayloadRequest): Promise<string | null> {
   try {
     return knownScope(await o.scopeOf(req))
   } catch (err) {
-    logSafely(req, 'warn', `Membership: scopeOf failed (${nameOf(err)}); treated as no site`)
+    logSafely(req.payload, 'warn', `Membership: scopeOf failed (${nameOf(err)}); treated as no site`)
     return null
   }
 }
@@ -89,7 +68,7 @@ async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
     const found = await req.payload.findByID({ collection: membershipOf(req.payload).memberships as CollectionSlug, id: String(saved.id), overrideAccess: false, user: req.user, req, disableErrors: true })
     return found ?? { id: saved.id }
   } catch (err) {
-    logSafely(req, 'error', `Membership: re-reading ${String(saved.id)} for the answer failed (${nameOf(err)}); answering with its id`)
+    logSafely(req.payload, 'error', `Membership: re-reading ${String(saved.id)} for the answer failed (${nameOf(err)}); answering with its id`)
     return { id: saved.id }
   }
 }
@@ -212,7 +191,7 @@ export const webhookEndpoint: Endpoint = {
     try {
       return json({ received: true, result: await handleStripeEvent(req.payload, event) })
     } catch (err) {
-      logSafely(req, 'error', { errorName: nameOf(err), event: event.type }, 'Membership webhook failed')
+      logSafely(req.payload, 'error', { errorName: nameOf(err), event: event.type }, 'Membership webhook failed')
       return json({ error: 'Failed.' }, 500) // Stripe retries
     }
   },

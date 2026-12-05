@@ -18,9 +18,13 @@ Newest first.
 
 - The seven tests above. The six new ones in `change-same-moment` and the webhook one fail on the earlier code and pass now.
 
+### Round two
+
+- Every logger call now uses the one wrapper (`src/log.ts`). Added for `change` and `cancel`: a logger that throws while a failed claim release is logged (200, same body shape as a working logger), and while a lost save is logged (the same 409 body), plus error names with control characters (line breaks, escape codes, a name of control characters only). The eight new tests fail on the code before this round (the two release tests and the two lost-save tests answer 500, the four name tests log the raw name) and pass now.
+
 ### Gaps skipped (and why)
 
-- A logger that throws on the webhook path and on `scopeOf`: the same helper serves all three, and the re-read case covers it.
+- A logger that throws on the webhook path, on `scopeOf` and on the unavailable-plan line: the same helper serves them, and the cases above cover it.
 - GraphQL, Postgres and SQLite: no harness for them here.
 
 ## 2026-12-04: a read that throws after change or cancel

@@ -4,6 +4,7 @@ import { APIError, type CollectionSlug, type Payload, type Where } from 'payload
 
 import { checkoutAllowed } from './access.js'
 import { isDatabaseWriteConflict } from './guard.js'
+import { logSafely } from './log.js'
 import type { Interval, MembershipRecord, MembershipStatus, PaymentRecord, ResolvedMembership, StripeEvent, StripeLike, StripeSubscription } from './types.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -203,7 +204,7 @@ async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, live
   for (const [slug, id] of rows) {
     const row = (await payload.findByID({ collection: slug as CollectionSlug, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as Doc | null
     if (!usable(row)) {
-      payload.logger.warn({ membership: String(m.id) }, 'Membership: the plan on the Stripe subscription names a tier or category that isn’t available, so the membership was left as it is')
+      logSafely(payload, 'warn', { membership: String(m.id) }, 'Membership: the plan on the Stripe subscription names a tier or category that isn’t available, so the membership was left as it is')
       return null
     }
     names.push(String(row!.name))
@@ -237,7 +238,7 @@ async function releaseChange(payload: Payload, o: ResolvedMembership, id: unknow
   try {
     await payload.db.updateOne({ collection: o.memberships as CollectionSlug, where: { and: [{ id: { equals: id } }, { changingUntil: { equals: until } }] }, data: { changingUntil: null } as never, returning: false })
   } catch (err) {
-    payload.logger.warn({ err, membership: String(id) }, 'Membership: a change’s claim on the membership couldn’t be released; it runs out by itself')
+    logSafely(payload, 'warn', { err, membership: String(id) }, 'Membership: a change’s claim on the membership couldn’t be released; it runs out by itself')
   }
 }
 
@@ -251,7 +252,7 @@ async function saveAfterStripe(payload: Payload, o: ResolvedMembership, id: unkn
     return (await payload.update({ collection: o.memberships as CollectionSlug, id: id as string, data: data as never, overrideAccess: true, context: ctx })) as Doc
   } catch (err) {
     if (!isDatabaseWriteConflict(err)) throw err
-    payload.logger.error({ err, membership: String(id) }, 'Membership: Stripe took the change, and the membership’s save lost to another save at the same moment. The next subscription event updates it.')
+    logSafely(payload, 'error', { err, membership: String(id) }, 'Membership: Stripe took the change, and the membership’s save lost to another save at the same moment. The next subscription event updates it.')
     throw new APIError(WENT_THROUGH_MESSAGE, 409, undefined, true)
   }
 }
