@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.7 (2026-12-04)
+
+The `v0.5.6` tag was pushed by mistake on a commit still versioned 0.5.5. Its release run stopped at the version check, so 0.5.6 was never published. This release carries the changes meant for it.
 
 **Security release: no. Host action: none.**
 
