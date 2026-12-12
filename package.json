@@ -54,13 +54,13 @@
     "payload": "^3.94.2"
   },
   "devDependencies": {
-    "@payloadcms/db-mongodb": "3.94.2",
-    "@payloadcms/graphql": "3.94.2",
-    "@payloadcms/plugin-multi-tenant": "3.94.2",
+    "@payloadcms/db-mongodb": "3.96.0",
+    "@payloadcms/graphql": "3.96.0",
+    "@payloadcms/plugin-multi-tenant": "3.96.0",
     "@types/node": "^24.0.0",
     "graphql": "^16.14.2",
     "mongodb-memory-server": "^11.3.0",
-    "payload": "3.94.2",
+    "payload": "3.96.0",
     "typescript": "^5.9.0",
     "vitest": "^5.1.0"
   }
