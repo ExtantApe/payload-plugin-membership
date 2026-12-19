@@ -62,3 +62,14 @@ Decided:
 - The stored row is read for that answer. Payload can pass unsaved form values as the data at that point, and they must not open the box. A row that can't be read is no.
 - No custom admin component was added. The plugin ships no client code, and Payload's own checkbox already follows field permissions.
 - A manager's save that sets `show` to `true` is still dropped quietly by field access while the other fields save. Turning that into an error would also refuse a manager's notes edit made from a form that carries the stored `true`.
+
+## 2026-12-19: opt-in renewal consent and a yearly reminder, in 0.6.0
+
+- Asked for by Captive Origins for EU, UK and California subscription rules (separate agreement, a record kept at least three years, a yearly reminder). Both options are off by default, so existing hosts see no change.
+- The page sends back the SHA-256 of the wording it showed, and checkout refuses a version that isn't the current wording's (409). That way the stored hash is the wording the member actually saw, even if the host changes it mid-checkout.
+- The exact text is stored next to the hash, so the record stands on its own if the host later changes or loses the wording.
+- No built-in mailer and no worker: the host supplies `send` and calls `sendRenewalReminders` from its own schedule. The plugin ships no client code and stays free of an email dependency.
+- Exactly once per membership year comes from a conditional database write that claims the year before `send` runs; a failed send gives it back. When giving it back fails too, that year is skipped rather than risk a second email.
+- The record is two flat fields, `renewalReminderYear` and `renewalReminderSentAt`, stripped from every save. A group stripped the same way was written back empty by Payload, which would have reset the claim.
+- The membership year counts from `startedAt` (or `createdAt`), so monthly members get a yearly reminder too. Memberships set to end get none.
+

@@ -6,7 +6,8 @@ Patreon, or let members support **categories** with **their own amount** — or 
 > **Status: 0.x, so a new version can include breaking changes. The [CHANGELOG](https://github.com/ExtantApe/payload-plugin-membership/blob/main/CHANGELOG.md) marks them.**
 > The automated tests run on Payload 3.94.2 with an in-memory MongoDB and a fake Stripe. CI runs them on
 > Node 24. They call REST and GraphQL in-process, and include `@payloadcms/plugin-multi-tenant` 3.94.2.
-> Not tested: real Stripe, the admin UI in a browser, REST or GraphQL through a running web server,
+> The renewal box and the yearly reminder are tested the same way.
+> Not tested: real Stripe, real email, a real scheduled job, the admin UI in a browser, REST or GraphQL through a running web server,
 > databases other than MongoDB, Payload versions after 3.94.2, Node 22, Node 26.13.1 or newer, and upgrading a real
 > database from an earlier version. You need Payload 3.94.2 or later, and Node ^22.23.5, ^24.22.3, or 26.13.1 or newer.
 
@@ -74,14 +75,15 @@ In Stripe, add a webhook endpoint `https://<your site>/api/memberships/stripe-we
 
 | Endpoint | Body | Result |
 |---|---|---|
-| `POST /api/memberships/checkout` | `{ tier }` or `{ pledges: [{ category, amount }] }`, `interval` (`month`/`year`), `wall?: { show, name }`, `successPath?`, `cancelPath?` | `{ url }` of Stripe Checkout |
+| `POST /api/memberships/checkout` | `{ tier }` or `{ pledges: [{ category, amount }] }`, `interval` (`month`/`year`), `wall?: { show, name }`, `renewalConsent?: { agreed, version }`, `successPath?`, `cancelPath?` | `{ url }` of Stripe Checkout |
+| `GET /api/memberships/renewal-consent?interval=month` | | `{ required: false }`, or `{ required: true, text, version }` when the renewal box is on. Signed-in or not |
 | `POST /api/memberships/:id/change` | `{ tier }` or `{ pledges }` | the updated membership as the caller can read it (from the next invoice) |
 | `POST /api/memberships/:id/cancel` | | cancels at the end of the paid period; answers with the membership as the caller can read it |
 | `POST /api/memberships/:id/portal` | `{ returnPath? }` | `{ url }` of Stripe's customer portal |
 | `POST /api/memberships/:id/wall` | `{ show, name }` | the member's backers-wall choice. A manager may only send `show: false` |
 
 Amounts are in cents. Server code can call `startCheckout`, `changeMembership`, `cancelMembership`,
-`portalLink`, `myMembership` and `getBackers` directly.
+`portalLink`, `myMembership`, `getBackers`, `renewalConsentFor` and `sendRenewalReminders` directly.
 
 When two saves reach one record at the same moment, MongoDB keeps one and refuses the other. Over REST
 the refused save answers 409 (`Another change to this record was being saved at the same moment, so
@@ -149,7 +151,108 @@ ignored.
 | `scopeField` / `scopeOf` | | Multi-site: the owner field (e.g. `tenant`) and how to read it from a request. Set both or neither. See [Sites](#sites) |
 | `onPayment` | | Once per paid invoice |
 | `onStatusChange` | | When a membership's status changes |
+| `renewalConsent` | off | `true`, or `{ text }`: an unticked box at checkout that the member must tick. See [Renewal consent and reminders](#renewal-consent-and-reminders) |
+| `renewalReminder` | off | `{ send, daysBefore? }`: one email a year before each membership's anniversary, sent by your own function. `daysBefore` defaults to 30 |
 | `overrides` | | Adjust the generated collections |
+
+## Renewal consent and reminders
+
+Both are off unless you turn them on. They help with the rules some places have for subscriptions
+that renew on their own, such as the EU, the UK and California: agreement given on its own, a record
+of it, and a yearly reminder. Members already cancel online with `POST /api/memberships/:id/cancel`.
+Ask your own lawyer what applies to you; this plugin doesn't decide that.
+
+### The checkout box
+
+```ts
+membershipPlugin({
+  // …
+  renewalConsent: {
+    text: ({ interval, scope }) => `I agree this membership renews every ${interval} until I end it.`,
+  },
+})
+```
+
+`text` is a string or a function of the interval and the site, at most 1,000 characters.
+`renewalConsent: true` uses `I agree this membership renews every month until I end it.` (or
+`every year`). If your function throws or gives no usable text, checkout answers 503 instead of
+recording agreement to something unknown.
+
+Your page asks `GET /api/memberships/renewal-consent?interval=month` for the box, shows `text` next
+to an unticked checkbox, and sends what it got back with checkout:
+
+```json
+{ "tier": "…", "interval": "month", "renewalConsent": { "agreed": true, "version": "<version from the GET>" } }
+```
+
+`version` is the SHA-256 of the exact text, in hex. Checkout refuses:
+
+- 400 with `code: "renewal_consent_required"` unless `agreed` is exactly `true`.
+- 409 with `code: "renewal_consent_outdated"` when `version` is missing or isn't the current text's,
+  for example because you changed the wording after the page loaded. Reload the box and ask again.
+
+Both refusals happen before anything is saved or sent to Stripe. The codes are exported as
+`RENEWAL_CONSENT_REQUIRED` and `RENEWAL_CONSENT_OUTDATED`.
+
+When checkout goes ahead, the membership keeps `renewalConsent.agreedAt`, `renewalConsent.text` (the
+exact words) and `renewalConsent.textHash`, and the hash also goes into the Stripe subscription's
+metadata as `renewalConsent`. Nobody can change these through the API, and a copy of the membership
+starts without them. The member and managers can read them. California asks for this record to be
+kept for at least three years, so don't delete memberships sooner than that.
+
+### The yearly reminder
+
+```ts
+membershipPlugin({
+  // …
+  renewalReminder: {
+    daysBefore: 30,
+    send: async ({ payload, membership, user, year, anniversary, currentPeriodEnd, consent }) => {
+      await payload.sendEmail({ to: user.email!, subject: 'Your membership renews soon', text: '…' })
+    },
+  },
+})
+```
+
+The plugin has no mailer of its own: `send` is yours, so use Payload's email adapter or anything
+else. It gets the membership, the member's id, email and name, which membership year it is,
+the anniversary date, the paid period's end and the recorded consent (or `null`).
+
+Nothing runs by itself. Call `sendRenewalReminders(payload)` from a scheduled job once a day. Each
+running membership (`active` or `past_due`, not set to end) gets one reminder per membership year,
+`daysBefore` days before each anniversary of its start. Running it again, or twice at once, sends
+nothing twice: each membership is claimed for its year with one conditional database write before
+`send` is called. If `send` throws, the claim is given back and the next run tries again. At most
+`limit` reminders go out per run (default 100, up to 1,000); the rest go next time. It answers
+`{ sent, failed }` with membership ids.
+
+On Vercel, or any host with no process that keeps running, add a cron route:
+
+```ts
+// app/api/cron/renewal-reminders/route.ts
+import { getPayload } from 'payload'
+import config from '@payload-config'
+import { sendRenewalReminders } from '@extantape/payload-plugin-membership'
+
+export async function GET(request: Request) {
+  if (request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+    return new Response('Unauthorized', { status: 401 })
+  }
+  const payload = await getPayload({ config })
+  return Response.json(await sendRenewalReminders(payload))
+}
+```
+
+```json
+{ "crons": [{ "path": "/api/cron/renewal-reminders", "schedule": "0 15 * * *" }] }
+```
+
+The second block goes in `vercel.json`. Vercel sends `CRON_SECRET` as the bearer token when that
+environment variable is set.
+
+The reminder record lives in two fields, `renewalReminderYear` and `renewalReminderSentAt`, that
+only managers can read and only the plugin writes. Every save leaves them out. On Postgres and SQLite
+they need a migration, and the claim has not been run there (see the note on `changingUntil`).
 
 ## Sites
 
