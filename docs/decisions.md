@@ -65,7 +65,7 @@ Decided:
 
 ## 2026-12-19: opt-in renewal consent and a yearly reminder, in 0.6.0
 
-- Asked for by Captive Origins for EU, UK and California subscription rules (separate agreement, a record kept at least three years, a yearly reminder). Both options are off by default, so existing hosts see no change.
+- Asked for by a host site for EU, UK and California subscription rules (separate agreement, a record kept at least three years, a yearly reminder). Both options are off by default, so existing hosts see no change.
 - The page sends back the SHA-256 of the wording it showed, and checkout refuses a version that isn't the current wording's (409). That way the stored hash is the wording the member actually saw, even if the host changes it mid-checkout.
 - The exact text is stored next to the hash, so the record stands on its own if the host later changes or loses the wording.
 - No built-in mailer and no worker: the host supplies `send` and calls `sendRenewalReminders` from its own schedule. The plugin ships no client code and stays free of an email dependency.
