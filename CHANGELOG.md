@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+**Security release: no. Host action: none.** Both new options are off unless you set them.
+
+### Added
+
+- `renewalConsent`: an unticked box at checkout, with wording you set (`true` for the plugin's own). Checkout refuses with 400 and `code: "renewal_consent_required"` unless the member ticked it, and with 409 and `code: "renewal_consent_outdated"` unless the request carries the SHA-256 of the wording shown now. Nothing is saved or sent to Stripe on a refusal. `GET /api/memberships/renewal-consent?interval=month|year` gives the page the wording and its version.
+- The membership records the agreement: `renewalConsent.agreedAt`, the exact `text` and its `textHash`. Nobody can change them through the API, and a copy starts without them. The hash also goes into the Stripe subscription's metadata.
+- `renewalReminder: { send, daysBefore? }` and `sendRenewalReminders(payload, { now?, limit? })`: one reminder per membership year, `daysBefore` (default 30) days before each anniversary, sent through your own function. Each membership is claimed for its year with one conditional write before sending, so repeated or overlapping runs send once. A failed send gives the claim back. The README shows a Vercel cron route for hosts with no long-running process.
+- Error bodies from the endpoints now carry `code` when the error has one.
+- Exports: `renewalConsentFor`, `renewalTextVersion`, `defaultRenewalText`, `sendRenewalReminders`, `RENEWAL_CONSENT_REQUIRED`, `RENEWAL_CONSENT_OUTDATED`, and the types `RenewalConsentRecord`, `RenewalReminderArgs` and `RenewalReminderResult`.
+
+### Tested
+
+- With both options on: an unticked box (missing, `false`, `"true"`, `1`) and a missing or stale version are refused with their codes and create nothing; a ticked box stores the time, text and hash and puts the hash in Stripe's metadata; host wording that is empty, blank, too long, not a string or throws gives 503; the REST endpoints answer the same; an admin's API write to the consent is dropped and a copy starts empty. Reminders: none before the window, one per year over several runs, year 2 a year later, one from two runs at once, a whole-document save doesn't reset the record, a failed send is retried next run, ending, canceled and pending memberships get none, `limit` holds, the consent is passed to `send`, members can't read the record, and 29 February starts. With both off: checkout ignores an answer sent anyway and records nothing, the GET says no box, and `sendRenewalReminders` throws. Bad option values stop the build. The suite is 241 tests (222 before).
+- Not tested: real email, a real Vercel cron run, Postgres and SQLite (the two reminder fields need a migration there, and the claim may not be atomic).
+
 ## 0.5.7 (2026-12-04)
 
 The `v0.5.6` tag was pushed by mistake on a commit still versioned 0.5.5. Its release run stopped at the version check, so 0.5.6 was never published. This release carries the changes meant for it.

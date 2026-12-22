@@ -42,6 +42,31 @@ export type MembershipRecord = {
 
 export type MembershipStatus = 'pending' | 'active' | 'past_due' | 'canceled' | 'incomplete'
 
+/** What a member agreed to at checkout, as stored on the membership (`renewalConsent`). */
+export type RenewalConsentRecord = {
+  /** When the member agreed (ISO time, from the server). */
+  agreedAt: string
+  /** The exact wording shown. */
+  text: string
+  /** SHA-256 of `text`, 64 lowercase hex characters: the wording's version. */
+  textHash: string
+}
+
+/** What `renewalReminder.send` receives for one membership year. */
+export type RenewalReminderArgs = {
+  payload: Payload
+  membership: MembershipRecord
+  user: { id: string; email: string | null; name: string | null }
+  /** The membership year this reminder is for: 1 before the first anniversary, 2 before the second, and so on. */
+  year: number
+  /** The anniversary of the start it comes before (ISO time). */
+  anniversary: string
+  /** The end of the current paid period, as Stripe last said (ISO time), or `null`. */
+  currentPeriodEnd: string | null
+  /** What the member agreed to at checkout, or `null` when the box was off then. */
+  consent: RenewalConsentRecord | null
+}
+
 /** The small part of the Stripe SDK the plugin uses (inject a fake in tests). */
 export type StripeLike = {
   checkout: { sessions: { create: (params: Record<string, unknown>) => Promise<{ id: string; url: string | null }> } }
@@ -96,6 +121,21 @@ export type MembershipPluginOptions = {
   onPayment?: (args: { payload: Payload; payment: PaymentRecord; membership: MembershipRecord }) => Promise<void> | void
   /** Called when a membership's status changes (e.g. list or retire a sponsor-wall perk). */
   onStatusChange?: (args: { payload: Payload; membership: MembershipRecord; previous: MembershipStatus | null }) => Promise<void> | void
+  /**
+   * An unticked box at checkout that the member must tick to agree to automatic renewal. Off unless set.
+   * `true` uses the default wording ("I agree this membership renews every month until I end it.", or
+   * "every year"); `text` sets your own, as a string or per interval and site. Checkout then needs
+   * `renewalConsent: { agreed: true, version }`, where `version` is the SHA-256 of the wording shown
+   * (`renewalConsentFor` and `GET /api/<memberships>/renewal-consent` give both), and the membership
+   * stores when the member agreed, the wording and its version.
+   */
+  renewalConsent?: true | { text?: string | ((args: { interval: Interval; scope: string | null }) => string | Promise<string>) }
+  /**
+   * A yearly renewal reminder, sent by `sendRenewalReminders` from your own scheduled job. Off unless set.
+   * The plugin sends no email itself: `send` does (your mailer). Called at most once per membership per
+   * membership year, `daysBefore` days (default 30, 0 to 365) before each anniversary of the start.
+   */
+  renewalReminder?: { send: (args: RenewalReminderArgs) => Promise<void> | void; daysBefore?: number }
   /** Change the generated collections before they are added (fields, access, admin groups). */
   overrides?: {
     tiers?: (c: CollectionConfig) => CollectionConfig
@@ -121,4 +161,6 @@ export type ResolvedMembership = {
   scopeOf?: MembershipPluginOptions['scopeOf']
   onPayment?: MembershipPluginOptions['onPayment']
   onStatusChange?: MembershipPluginOptions['onStatusChange']
+  renewalConsent?: { text: (args: { interval: Interval; scope: string | null }) => string | Promise<string> }
+  renewalReminder?: { send: (args: RenewalReminderArgs) => Promise<void> | void; daysBefore: number }
 }
