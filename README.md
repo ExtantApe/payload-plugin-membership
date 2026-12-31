@@ -36,7 +36,7 @@ Patreon, or let members support **categories** with **their own amount** — or 
 
 - **Sponsors** (`@extantape/payload-plugin-sponsors`): tick "Members are listed as sponsors" on a tier, and call Sponsors' `upsertListing()` and `retireListing()` from `onStatusChange`. Your site makes the call; neither plugin imports the other.
 - **Roadmap** (`@extantape/payload-plugin-roadmap`): Roadmap's extra votes come from a number your site works out (`allocation.earned`), and a membership can be where they come from. There's no adapter for this. It's a few lines of your own code.
-- **Multi-tenant** (`@payloadcms/plugin-multi-tenant`): set `scopeField` and `scopeOf`, and each site has its own tiers and members. The member endpoints answer only for the site `scopeOf` names: another site's membership, or a request from a site `scopeOf` doesn't know, gets a 404, and so does a request where `scopeOf` throws (only the error's name is logged). Managers also need the collection's read access, so the tenant plugin's rules apply to them. See [Sites](#sites) for what `scopeOf` returns and how `getBackers` and `myMembership` take a site.
+- **Multi-tenant** (`@payloadcms/plugin-multi-tenant`): set `scopeField` and `scopeOf`, and each site has its own tiers and members. The member endpoints answer only for the site `scopeOf` names: another site's membership, or a request from a site `scopeOf` doesn't know, gets a 404, and so does a request where `scopeOf` throws (only the error's name is logged). By default the tenant plugin also locks supporters out of their own rows, so change its settings as in [Multi-tenant setup](#multi-tenant-setup). See [Sites](#sites) for what `scopeOf` returns and how `getBackers` and `myMembership` take a site.
 
 **Color Theory.** None needed. It has no screens of its own, and its collections use Payload's standard admin, which takes Color Theory's admin colors when its `applyToAdmin` option is on.
 
@@ -271,6 +271,61 @@ refuses to build with only one of them.
 - `myMembership(payload, userId, scope)` needs the site too, and throws without it.
 - `onPayment` and `onStatusChange` get the site as `scope` on `membership` and `payment`. It is `null`
   on a single site and for a row with no site, so don't treat `null` as a site.
+
+### Multi-tenant setup
+
+The tenant plugin assumes everyone signed in is site staff with a `tenants` row. Supporters have
+none, so with its defaults they get 403 on their own memberships, their payments and the tier list,
+while signed-out visitors see every site's tiers. Turn its access rule off for these four
+collections and let `canManage` scope your managers:
+
+```ts
+const siteOf = (req: PayloadRequest) => siteIdFromHost(req) // your lookup; null when unknown
+
+/** Signed-out visitors read only the request's site. */
+const bySite = (c: CollectionConfig): CollectionConfig => ({
+  ...c,
+  access: {
+    ...c.access,
+    read: async (args) => {
+      const base = await c.access!.read!(args)
+      if (args.req.user || base === false) return base
+      const site = await siteOf(args.req)
+      if (!site) return false
+      const here: Where = { tenant: { equals: site } }
+      return base === true ? here : { and: [base, here] }
+    },
+  },
+})
+
+plugins: [
+  membershipPlugin({
+    scopeField: 'tenant',
+    scopeOf: siteOf,
+    // A query for site managers. A bare `true` here would give them every site.
+    canManage: ({ req }) => {
+      if (isPlatformAdmin(req.user)) return true
+      const ids = sitesManagedBy(req.user)
+      return ids.length ? { tenant: { in: ids } } : false
+    },
+    overrides: { tiers: bySite, categories: bySite },
+  }),
+  multiTenantPlugin({
+    collections: {
+      'membership-tiers': { useTenantAccess: false },
+      'membership-categories': { useTenantAccess: false },
+      memberships: { useTenantAccess: false },
+      'membership-payments': { useTenantAccess: false },
+    },
+  }),
+]
+```
+
+**Change `canManage` first.** With `useTenantAccess: false`, it is the only thing that keeps one
+site's manager out of another site's members and payments. A role check that answers `true` for
+managers was safe with the tenant rule on and isn't with it off.
+
+Signed-in people can read every site's tiers and categories, so filter by site in your pages.
 
 ## Access
 
