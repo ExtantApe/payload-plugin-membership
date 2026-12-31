@@ -3,7 +3,8 @@ import Stripe from 'stripe'
 
 import { categoriesCollection, membershipsCollection, paymentsCollection, tiersCollection } from './collections.js'
 import { guarded } from './guard.js'
-import { cancelEndpoint, changeEndpoint, checkoutEndpoint, portalEndpoint, wallEndpoint, webhookEndpoint } from './endpoints.js'
+import { cancelEndpoint, changeEndpoint, checkoutEndpoint, portalEndpoint, renewalConsentEndpoint, wallEndpoint, webhookEndpoint } from './endpoints.js'
+import { defaultRenewalText } from './renewal.js'
 import type { MembershipPluginOptions, ResolvedMembership, StripeLike } from './types.js'
 
 /**
@@ -19,6 +20,14 @@ export const membershipPlugin =
     const hasOf = typeof options.scopeOf === 'function'
     if ((options.scopeField !== undefined || options.scopeOf !== undefined) && !(hasField && hasOf))
       throw new Error('Membership: set scopeField and scopeOf together (a field name and a function), or neither.')
+    const rc = options.renewalConsent
+    if (rc !== undefined && rc !== true && (typeof rc !== 'object' || rc === null || (rc.text !== undefined && typeof rc.text !== 'string' && typeof rc.text !== 'function')))
+      throw new Error('Membership: renewalConsent is true or { text }, where text is a string or a function.')
+    const rr = options.renewalReminder
+    if (rr !== undefined && (typeof rr?.send !== 'function' || (rr.daysBefore !== undefined && !(Number.isInteger(rr.daysBefore) && rr.daysBefore >= 0 && rr.daysBefore <= 365))))
+      throw new Error('Membership: renewalReminder needs a send function, and daysBefore (if set) a whole number from 0 to 365.')
+    const fixed = (t: string) => () => t
+    const consentText = rc === undefined ? undefined : rc === true || rc.text === undefined ? defaultRenewalText : typeof rc.text === 'string' ? fixed(rc.text) : rc.text
     let client: StripeLike | null | undefined = options.stripe
     const o: ResolvedMembership = {
       tiers: options.slugs?.tiers ?? 'membership-tiers',
@@ -36,6 +45,8 @@ export const membershipPlugin =
       scopeOf: options.scopeOf,
       onPayment: options.onPayment,
       onStatusChange: options.onStatusChange,
+      renewalConsent: consentText ? { text: consentText } : undefined,
+      renewalReminder: rr ? { send: rr.send, daysBefore: rr.daysBefore ?? 30 } : undefined,
     }
     // The write guard goes on after the host's overrides, whatever they change. So does the rule for
     // reading saved versions, since overrides can turn versions on or rebuild `access`. A host that
@@ -46,7 +57,7 @@ export const membershipPlugin =
       return guarded(o, { ...out, access: { ...out.access, readVersions } })
     }
     const memberships = membershipsCollection(o)
-    memberships.endpoints = [checkoutEndpoint, webhookEndpoint, changeEndpoint, cancelEndpoint, portalEndpoint, wallEndpoint]
+    memberships.endpoints = [renewalConsentEndpoint, checkoutEndpoint, webhookEndpoint, changeEndpoint, cancelEndpoint, portalEndpoint, wallEndpoint]
     return {
       ...config,
       collections: [

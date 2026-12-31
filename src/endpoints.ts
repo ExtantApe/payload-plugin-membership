@@ -3,11 +3,14 @@ import type { CollectionSlug, Endpoint, PayloadRequest } from 'payload'
 import { membershipRole, wallShowChange } from './access.js'
 import { cancelMembership, changeMembership, handleStripeEvent, knownScope, membershipOf, portalLink, startCheckout } from './api.js'
 import { logSafely, nameOf } from './log.js'
+import { renewalConsentFor } from './renewal.js'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const fail = (err: unknown) => {
-  const e = err as { status?: number; message?: string; isPublic?: boolean }
-  return json({ error: e.isPublic || (e.status && e.status < 500) ? e.message : 'Something went wrong.' }, e.status && e.status >= 400 ? e.status : 500)
+  const e = err as { status?: number; message?: string; isPublic?: boolean; data?: { code?: unknown } }
+  const shown = Boolean(e.isPublic || (e.status && e.status < 500))
+  const code = shown && typeof e.data?.code === 'string' ? { code: e.data.code } : {}
+  return json({ error: shown ? e.message : 'Something went wrong.', ...code }, e.status && e.status >= 400 ? e.status : 500)
 }
 const body = async (req: PayloadRequest): Promise<Record<string, any>> => (req.json ? ((await req.json().catch(() => ({}))) as Record<string, any>) : {}) // eslint-disable-line @typescript-eslint/no-explicit-any
 const origin = (req: PayloadRequest) => membershipOf(req.payload).publicURL ?? req.payload.config.serverURL ?? new URL(req.url ?? 'http://localhost').origin
@@ -73,7 +76,31 @@ async function readableAs(req: PayloadRequest, saved: { id?: unknown }) {
   }
 }
 
-/** POST /api/<memberships>/checkout { tier? | pledges?, interval, wall?, successPath?, cancelPath? } → { url } */
+/**
+ * GET /api/<memberships>/renewal-consent?interval=month|year → { required: false } or
+ * { required: true, text, version }: the box to show at checkout, when `renewalConsent` is on.
+ * Send `version` back with checkout as `renewalConsent: { agreed: true, version }`. Anyone may ask,
+ * signed in or not, so the page can show the box before sign-in. With `scopeField`, an unknown site
+ * is not found, as at checkout.
+ */
+export const renewalConsentEndpoint: Endpoint = {
+  path: '/renewal-consent',
+  method: 'get',
+  handler: async (req) => {
+    try {
+      const o = membershipOf(req.payload)
+      const scope = await siteOf(req)
+      if (o.scopeField && scope === null) return json({ error: 'Not found.' }, 404)
+      const interval = (req.query as { interval?: unknown } | undefined)?.interval ?? new URL(req.url ?? 'http://localhost').searchParams.get('interval')
+      const consent = await renewalConsentFor(req.payload, { interval: interval as never, scope })
+      return json(consent ? { required: true, ...consent } : { required: false })
+    } catch (err) {
+      return fail(err)
+    }
+  },
+}
+
+/** POST /api/<memberships>/checkout { tier? | pledges?, interval, wall?, renewalConsent?, successPath?, cancelPath? } → { url } */
 export const checkoutEndpoint: Endpoint = {
   path: '/checkout',
   method: 'post',
@@ -89,6 +116,7 @@ export const checkoutEndpoint: Endpoint = {
         pledges: Array.isArray(b.pledges) ? b.pledges : null,
         interval: b.interval,
         wall: b.wall,
+        renewalConsent: b.renewalConsent && typeof b.renewalConsent === 'object' ? b.renewalConsent : null,
         scope: await siteOf(req),
         successURL: `${base}${path(b.successPath, '/')}`,
         cancelURL: `${base}${path(b.cancelPath, '/')}`,

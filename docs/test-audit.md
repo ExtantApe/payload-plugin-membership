@@ -2,6 +2,32 @@
 
 Newest first.
 
+## 2026-12-19: renewal consent and the yearly reminder
+
+### Covered
+
+| Promise | Test |
+|---|---|
+| Both options are off by default: checkout works without the box and stores nothing, the GET says no box, reminders refuse to run | `renewal-off` |
+| Checkout is refused unless the box is ticked, with `renewal_consent_required`, before any save or Stripe call | `renewal > … refuses checkout when the box is not ticked…` |
+| A missing or stale version is refused with `renewal_consent_outdated` | `renewal > … refuses a missing or stale version…` |
+| A ticked box stores the time, exact text and SHA-256, and Stripe gets the hash | `renewal > … records the time, the exact wording and its hash…` |
+| Unusable host wording fails closed with 503 | `renewal > … 503 when the host wording is unusable` |
+| REST answers and error codes | `renewal > … answers the box over REST…` |
+| The consent can't be changed through the API and a copy starts empty | `renewal > … keeps the recorded consent out of reach…` |
+| One reminder per membership year, across runs and from two runs at once | `renewal > the yearly renewal reminder > sends once…`, `two runs at once…` |
+| A whole-document save can't reset the reminder record | `… a whole-document save leaves the reminder record alone` |
+| A failed send is retried next run | `… gives the claim back when sending fails…` |
+| Ending, canceled and pending memberships get none; `limit` holds | `… skips memberships…`, `… at most limit…` |
+| Members can't read the reminder record | `… keeps the reminder record from members` |
+| Anniversaries from 29 February | `… works out the membership year…` |
+| Bad option values stop the build | `renewal > configuration` |
+
+### Gaps skipped (and why)
+
+- A failure while giving a claim back: one log line and a skip, the same wrapper as the change hold.
+- Postgres, SQLite and a real cron run: no harness here.
+
 ## 2026-12-04: log lines hold the error's name only, and never throw
 
 ### Covered

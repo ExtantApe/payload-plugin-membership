@@ -5,6 +5,7 @@ import { APIError, type CollectionSlug, type Payload, type Where } from 'payload
 import { checkoutAllowed } from './access.js'
 import { isDatabaseWriteConflict } from './guard.js'
 import { logSafely } from './log.js'
+import { checkRenewalConsent } from './renewal.js'
 import type { Interval, MembershipRecord, MembershipStatus, PaymentRecord, ResolvedMembership, StripeEvent, StripeLike, StripeSubscription } from './types.js'
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -95,13 +96,15 @@ async function currentMembership(payload: Payload, o: ResolvedMembership, userId
  */
 export async function startCheckout(
   payload: Payload,
-  args: Choice & { user: Doc; successURL: string; cancelURL: string; scope?: string | null; wall?: { show?: boolean; name?: string | null } },
+  args: Choice & { user: Doc; successURL: string; cancelURL: string; scope?: string | null; wall?: { show?: boolean; name?: string | null }; renewalConsent?: { agreed?: boolean; version?: string } | null },
 ): Promise<{ url: string; membership: string }> {
   const o = membershipOf(payload)
   const scope = requireScope(o, args.scope)
   if (!(await checkoutAllowed(o, payload))) throw new APIError('Memberships are not available here yet.', 503, undefined, true)
   const stripe = stripeOf(o)
   if (await currentMembership(payload, o, String(args.user.id), scope)) throw new APIError('You already have a membership: change it instead.', 409, undefined, true)
+  // With the renewal box on, an unticked box or old wording is refused before anything is stored or sent to Stripe.
+  const consent = await checkRenewalConsent(payload, { interval: args.interval, scope, answer: args.renewalConsent })
   const { kind, lines, tier, pledges } = await linesFor(payload, o, args, scope)
   const previous = (
     await payload.find({ collection: o.memberships as CollectionSlug, where: { and: [{ user: { equals: args.user.id } }, { 'stripe.customer': { exists: true } }] }, sort: '-createdAt', limit: 1, depth: 0, overrideAccess: true })
@@ -119,6 +122,7 @@ export async function startCheckout(
       currency: o.currency,
       status: 'pending',
       wall: { show: Boolean(args.wall?.show), name: args.wall?.name?.trim().slice(0, 80) || null },
+      ...(consent ? { renewalConsent: consent } : {}),
       ...(o.scopeField ? { [o.scopeField]: scope } : {}),
     } as never,
     overrideAccess: true,
@@ -130,7 +134,7 @@ export async function startCheckout(
     ...(previous?.stripe?.customer ? { customer: previous.stripe.customer } : { customer_email: args.user.email }),
     client_reference_id: String(membership.id),
     metadata: { membership: String(membership.id) },
-    subscription_data: { metadata: { membership: String(membership.id) } },
+    subscription_data: { metadata: { membership: String(membership.id), ...(consent ? { renewalConsent: consent.textHash } : {}) } },
     success_url: args.successURL,
     cancel_url: args.cancelURL,
   })
@@ -334,7 +338,8 @@ const statusFrom = (s: string): MembershipStatus =>
 
 const scopeOfRow = (o: ResolvedMembership, m: Doc): string | null => (o.scopeField ? knownScope(idOf(m[o.scopeField])) : null)
 
-const recordOf = (o: ResolvedMembership, m: Doc): MembershipRecord => ({
+/** A membership row as the hooks receive it. */
+export const recordOf = (o: ResolvedMembership, m: Doc): MembershipRecord => ({
   id: String(m.id),
   scope: scopeOfRow(o, m),
   user: String(idOf(m.user)),

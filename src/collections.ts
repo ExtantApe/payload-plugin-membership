@@ -54,6 +54,26 @@ const stripeProductField = (read: FieldAccess): Field => ({
 /** A copy of a membership is a new, unpaid row: these start empty, whoever makes the copy (`null`: Payload ignores `undefined`). The staff notes and the member's wall choice start empty too. */
 const fresh = (value: unknown = null) => ({ beforeDuplicate: [() => value] })
 
+/** A renewal reminder field: managers read it, nobody writes it through the API, and every save leaves it out. */
+const reminderField = (name: string, type: 'number' | 'date', read: FieldAccess): Field =>
+  ({
+    name,
+    type,
+    label: type === 'number' ? 'Last reminded for year' : 'Last reminder sent',
+    ...(type === 'number' ? { index: true } : {}),
+    access: { read, create: () => false, update: () => false },
+    hooks: {
+      beforeChange: [
+        ({ siblingData }: { siblingData: Record<string, unknown> }) => {
+          delete siblingData[name]
+          return undefined
+        },
+      ],
+      beforeDuplicate: [() => null],
+    },
+    admin: { readOnly: true },
+  }) as Field
+
 /** Only the member whose row it is. */
 const memberOnly: FieldAccess = ({ req, doc }) => Boolean(req.user) && String(idOf((doc as { user?: unknown } | undefined)?.user)) === String(req.user!.id)
 
@@ -431,6 +451,30 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
         ],
       },
       { name: 'notes', type: 'textarea', access: { read: managerField, update: managerField }, hooks: fresh(), admin: { position: 'sidebar' } },
+      // The member's agreement to the renewal box at checkout, when `renewalConsent` is on: kept as proof,
+      // so nobody changes it through the API and a copy starts without it.
+      {
+        name: 'renewalConsent',
+        label: 'Renewal consent',
+        type: 'group',
+        access: { create: LOCKED.update, update: LOCKED.update },
+        admin: { readOnly: true, condition: (d) => Boolean(d?.renewalConsent?.agreedAt), description: 'What the member agreed to at checkout: the time, the exact wording and its SHA-256.' },
+        fields: [
+          { name: 'agreedAt', type: 'date', hooks: fresh(), admin: { date: { pickerAppearance: 'dayAndTime' } } },
+          { name: 'text', type: 'textarea', hooks: fresh() },
+          { name: 'textHash', label: 'Wording SHA-256', type: 'text', index: true, hooks: fresh() },
+        ],
+      },
+      {
+        // The last membership year a renewal reminder was claimed for, and when. Written only by the plugin's
+        // own atomic claim and release in `sendRenewalReminders`, and left out of every save like changingUntil,
+        // so a whole-document save can't put an older value back and send the reminder twice. Two plain fields
+        // rather than a group: a save that leaves a group out still writes it back empty.
+        type: 'collapsible',
+        label: 'Renewal reminder',
+        admin: { position: 'sidebar', initCollapsed: true, condition: (d) => Boolean(d?.renewalReminderSentAt) },
+        fields: [reminderField('renewalReminderYear', 'number', managerField), reminderField('renewalReminderSentAt', 'date', managerField)],
+      },
       {
         // Held for a moment by a change of plan or a cancel, so two can't reach Stripe at once. Written only by
         // the plugin's own atomic claim and release; like totalPaid it is left out of every save, so
