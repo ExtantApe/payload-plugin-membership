@@ -5,6 +5,7 @@
 **Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup). Postgres and SQLite sites: create and run a migration for the new hidden field on payments.**
 
 - README: how to set up Payload's multi-tenant plugin so supporters can read their own memberships and list tiers, with the `canManage` change that must come with it.
+- Concurrent `invoice.paid` deliveries are now also tested on SQLite with Payload 3.97.0. Postgres remains untried.
 
 ### Fixed
 
@@ -14,7 +15,7 @@ A paid invoice that arrives before the checkout webhook now links the subscripti
 
 **Tested** on GitHub CI: typecheck, build and the full suite (261 passed, 1 skipped), with new tests for delivery order, retries, duplicate events and overlapping writes.
 
-**Not-tested:** Postgres and SQLite, real Stripe, and whether the new tests fail without the change.
+**Not-tested:** Postgres, real Stripe, and whether the new tests fail without the change.
 
 ## 0.6.0 (2026-12-30)
 
