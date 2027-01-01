@@ -366,6 +366,35 @@ const subscriptionIdOf = (obj: Doc): string | null =>
   idOf(obj.subscription) ?? idOf(obj.parent?.subscription_details?.subscription) ?? idOf(obj.lines?.data?.[0]?.parent?.subscription_item_details?.subscription) ?? null
 const periodEndOf = (sub: Doc): number | undefined => sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end
 
+async function linkSubscription(payload: Payload, o: ResolvedMembership, subId: string | null, checkout?: Doc): Promise<Doc | undefined> {
+  const sub = subId ? await stripeOf(o).subscriptions.retrieve(subId) : null
+  const id = checkout ? checkout.metadata?.membership ?? checkout.client_reference_id : sub?.metadata?.membership
+  if (typeof id !== 'string' || !id) return
+  const collection = o.memberships as CollectionSlug
+  // Foreign metadata can contain an ID the host's adapter cannot parse.
+  const candidate = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true, disableErrors: true }).catch((err) => {
+    if (err?.name === 'CastError' || err?.name === 'BSONError' || err?.code === '22P02' || err?.cause?.code === '22P02') return null
+    throw err
+  })) as Doc | null
+  if (!candidate || String(candidate.id) !== id || (!checkout && candidate.stripe?.subscription && candidate.stripe.subscription !== subId)) return
+  const claim = await claimForChange(payload, o, id)
+  if (!claim) throw new Error(CHANGE_IN_PROGRESS_MESSAGE)
+  try {
+    const m = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
+    if (subId && m.stripe?.subscription === subId) return m
+    if (!checkout && m.stripe?.subscription) return
+    const end = sub && periodEndOf(sub)
+    return await setMembership(payload, o, m, {
+      stripe: { ...m.stripe, customer: idOf(checkout ? checkout.customer : sub?.customer), subscription: subId },
+      status: sub ? statusFrom(sub.status) : 'incomplete',
+      startedAt: m.startedAt ?? new Date().toISOString(),
+      ...(end ? { currentPeriodEnd: new Date(end * 1000).toISOString() } : {}),
+    })
+  } finally {
+    await releaseChange(payload, o, id, claim)
+  }
+}
+
 /**
  * Applies one Stripe webhook event. Safe to receive twice: payments are keyed
  * by invoice, and status updates are idempotent.
@@ -376,24 +405,13 @@ export async function handleStripeEvent(payload: Payload, event: StripeEvent): P
   switch (event.type) {
     case 'checkout.session.completed': {
       if (obj.mode !== 'subscription') return 'ignored'
-      const id = obj.metadata?.membership ?? obj.client_reference_id
-      const m = id ? await findBy(payload, o, { id: { equals: id } }) : undefined
-      if (!m) return 'ignored'
-      const subId = idOf(obj.subscription)
-      const sub = subId ? await stripeOf(o).subscriptions.retrieve(subId) : null
-      const end = sub ? periodEndOf(sub as Doc) : undefined
-      await setMembership(payload, o, m, {
-        stripe: { ...m.stripe, customer: idOf(obj.customer), subscription: subId },
-        status: sub ? statusFrom(sub.status) : 'incomplete',
-        startedAt: m.startedAt ?? new Date().toISOString(),
-        ...(end ? { currentPeriodEnd: new Date(end * 1000).toISOString() } : {}),
-      })
-      return 'handled'
+      return (await linkSubscription(payload, o, idOf(obj.subscription), obj)) ? 'handled' : 'ignored'
     }
     case 'invoice.paid': {
       const subId = subscriptionIdOf(obj)
-      const m = subId ? await findBy(payload, o, { 'stripe.subscription': { equals: subId } }) : undefined
-      if (!m || !(obj.amount_paid > 0)) return 'ignored'
+      if (!subId || !(obj.amount_paid > 0)) return 'ignored'
+      const m = (await findBy(payload, o, { 'stripe.subscription': { equals: subId } })) ?? (await linkSubscription(payload, o, subId))
+      if (!m) return 'ignored'
       const exists = await payload.find({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, limit: 1, depth: 0, overrideAccess: true })
       if (exists.totalDocs) return 'ignored'
       const paidAt = new Date(((obj.status_transitions?.paid_at as number) ?? (obj.created as number) ?? Date.now() / 1000) * 1000).toISOString()

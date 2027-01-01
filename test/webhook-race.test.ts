@@ -1,9 +1,9 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, getPayload, handleEndpoints, type Payload } from 'payload'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { membershipPlugin, startCheckout, type PaymentRecord } from '../src/index.js'
+import { cancelMembership, membershipPlugin, startCheckout, type PaymentRecord } from '../src/index.js'
 import { fakeStripe } from './fake-stripe.js'
 
 // The same Stripe invoice webhook delivered more than once at the same moment, through Payload's
@@ -32,20 +32,26 @@ const get = (id: unknown) => payload.findByID({ collection: 'memberships' as nev
 const paymentsFor = async (invoiceId: string) => (await payload.count({ collection: 'membership-payments' as never, where: { invoiceId: { equals: invoiceId } } })).totalDocs
 
 let seq = 0
-/** A member with a checked-out membership; Stripe's subscription starts `incomplete` until the first invoice is paid. */
-async function member() {
+/** A member awaiting checkout confirmation; Stripe's subscription starts `incomplete` until the first invoice is paid. */
+async function pendingMember() {
   const n = ++seq
   const user = (await payload.create({ collection: 'users', data: { email: `racer-${n}@example.com`, password: 'a-made-up-test-password' } as never })) as Doc
   const { membership } = await startCheckout(payload, { user, tier: tierId, interval: 'month', successURL: 'https://members.example.com/', cancelURL: 'https://members.example.com/' })
   const sub = `sub_race_${n}`
   subs.set(sub, { id: sub, status: 'incomplete', customer: `cus_race_${n}`, items: { data: [{ id: `si_${sub}`, current_period_end: 1_900_000_000 }] }, metadata: { membership } })
-  expect((await deliver(event('checkout.session.completed', { mode: 'subscription', metadata: { membership }, subscription: sub, customer: `cus_race_${n}` }))).body.result).toBe('handled')
+  const checkout = event('checkout.session.completed', { mode: 'subscription', metadata: { membership }, subscription: sub, customer: `cus_race_${n}` })
+  return { membership, sub, checkout }
+}
+async function member() {
+  const { membership, sub, checkout } = await pendingMember()
+  expect((await deliver(checkout)).body.result).toBe('handled')
   expect(await get(membership)).toMatchObject({ status: 'incomplete', totalPaid: 0 })
   return { membership, sub }
 }
 const invoice = (id: string, sub: string, periodEnd: number) =>
   event('invoice.paid', { id, subscription: sub, amount_paid: 500, currency: 'usd', status_transitions: { paid_at: 1_800_000_000 }, lines: { data: [{ period: { end: periodEnd } }] } })
 
+const linked = new Map<string, unknown>()
 let tierId: string
 
 beforeAll(async () => {
@@ -68,7 +74,22 @@ beforeAll(async () => {
           onStatusChange: ({ membership, previous }) => void statusChanges.push(`${membership.id}:${previous}→${membership.status}`),
           overrides: {
             // Holds a write between Payload reading the membership and saving it, when asked to.
-            memberships: (c) => ({ ...c, hooks: { ...c.hooks, beforeChange: [...(c.hooks?.beforeChange ?? []), async ({ data, context }) => (context.holdForTest && hold ? (await hold, data) : data)] } }),
+            memberships: (c) => ({
+              ...c,
+              hooks: {
+                ...c.hooks,
+                beforeChange: [...(c.hooks?.beforeChange ?? []), async ({ data, context }) => (context.holdForTest && hold ? (await hold, data) : data)],
+                afterChange: [
+                  ...(c.hooks?.afterChange ?? []),
+                  async ({ doc, previousDoc, req }) => {
+                    if ((doc as Doc).stripe?.subscription && !(previousDoc as Doc | undefined)?.stripe?.subscription) {
+                      const saved = await req.payload.findByID({ collection: 'memberships' as never, id: doc.id, depth: 0, req })
+                      linked.set(String(doc.id), (saved as Doc).changingUntil)
+                    }
+                  },
+                ],
+              },
+            }),
             payments: (c) => ({
               ...c,
               hooks: {
@@ -223,5 +244,105 @@ describe('the same invoice webhook arriving twice at once', () => {
     const e = invoice(`in_unsigned_${seq}`, sub, 1_802_592_000)
     expect((await deliver(e, 'forged')).status).toBe(400)
     expect(await paymentsFor(`in_unsigned_${seq}`)).toBe(0)
+  })
+})
+
+describe('the first paid invoice and checkout', () => {
+  async function expectPaid(id: string, membership: string) {
+    expect(await get(membership)).toMatchObject({ status: 'active', totalPaid: 500 })
+    expect(await paymentsFor(id)).toBe(1)
+    expect(paid.filter((p) => p.invoiceId === id)).toHaveLength(1)
+  }
+
+  it.each(['invoice', 'checkout'])('records one payment with %s first, including redelivery', async (first) => {
+    const { membership, sub, checkout } = await pendingMember()
+    const id = `in_order_${seq}`
+    const e = invoice(id, sub, 1_802_592_000)
+    const events = first === 'invoice' ? [e, checkout] : [checkout, e]
+    for (const delivery of events) expect((await deliver(delivery)).body.result).toBe('handled')
+    await expectPaid(id, membership)
+    expect(linked.get(membership)).toBeTruthy()
+    const saved = await get(membership)
+    expect(saved.changingUntil ?? null).toBeNull()
+    expect(saved.stripe).toMatchObject({ subscription: sub, customer: subs.get(sub)!.customer })
+    expect(saved.startedAt).toBeTruthy()
+    expect((await deliver(e)).body.result).toBe('ignored')
+    expect((await deliver(checkout)).body.result).toBe('handled')
+    await expectPaid(id, membership)
+    expect(statusChanges.filter((s) => s.startsWith(membership))).toEqual([`${membership}:pending→incomplete`, `${membership}:incomplete→active`])
+    expect((await cancelMembership(payload, membership)).cancelAtPeriodEnd).toBe(true)
+  })
+
+  it('handles simultaneous deliveries and retries', async () => {
+    for (let round = 0; round < 5; round++) {
+      const { membership, sub, checkout } = await pendingMember()
+      const id = `in_concurrent_${seq}`
+      const e = invoice(id, sub, 1_802_592_000)
+      const events = [checkout, e, checkout, e]
+      const results = await Promise.all(events.map((entry) => deliver(entry)))
+      for (const [i, result] of results.entries()) {
+        if (result.status === 500) expect((await deliver(events[i]!)).status).toBe(200)
+        else expect(result.status).toBe(200)
+      }
+      await expectPaid(id, membership)
+    }
+  })
+
+  it('retries a failed Stripe read', async () => {
+    const { membership, sub } = await pendingMember()
+    const id = `in_retry_${seq}`
+    const e = invoice(id, sub, 1_802_592_000)
+    const read = vi.spyOn(stripe.subscriptions, 'retrieve').mockRejectedValueOnce(new Error('Read failed'))
+    try {
+      expect((await deliver(e)).status).toBe(500)
+    } finally {
+      read.mockRestore()
+    }
+    expect(await paymentsFor(id)).toBe(0)
+    expect(await get(membership)).toMatchObject({ status: 'pending', totalPaid: 0 })
+    expect((await deliver(e)).body.result).toBe('handled')
+    await expectPaid(id, membership)
+  })
+
+  it.each(['no metadata', 'unknown', 'malformed', 'different subscription'])('ignores %s', async (kind) => {
+    const { membership, sub, checkout } = await pendingMember()
+    if (kind === 'different subscription') expect((await deliver(checkout)).body.result).toBe('handled')
+    const foreign = `sub_foreign_${seq}`
+    const metadata = kind === 'no metadata' ? undefined : { membership: kind === 'unknown' ? 'aaaaaaaaaaaaaaaaaaaaaaaa' : kind === 'malformed' ? 'invalid-id' : membership }
+    subs.set(foreign, { ...subs.get(sub), id: foreign, metadata })
+    const before = await get(membership)
+    const id = `in_foreign_${seq}`
+    expect(await deliver(invoice(id, foreign, 1_802_592_000))).toMatchObject({ status: 200, body: { result: 'ignored' } })
+    expect(await get(membership)).toEqual(before)
+    expect(await paymentsFor(id)).toBe(0)
+    expect(paid.filter((p) => p.invoiceId === id)).toHaveLength(0)
+  })
+
+  it('a delayed checkout cannot save its old subscription status over a paid invoice', async () => {
+    const { membership, sub, checkout } = await pendingMember()
+    const id = `in_delayed_${seq}`
+    let entered!: () => void
+    let release!: () => void
+    const enteredRead = new Promise<void>((resolve) => { entered = resolve })
+    const holdRead = new Promise<void>((resolve) => { release = resolve })
+    const retrieve = stripe.subscriptions.retrieve
+    const read = vi.spyOn(stripe.subscriptions, 'retrieve').mockImplementationOnce(async (id) => {
+      const snapshot = await retrieve(id)
+      entered()
+      await holdRead
+      return snapshot
+    })
+    const delayed = deliver(checkout)
+    try {
+      await enteredRead
+      subs.set(sub, { ...subs.get(sub), status: 'active' })
+      expect((await deliver(invoice(id, sub, 1_802_592_000))).body.result).toBe('handled')
+    } finally {
+      release()
+      read.mockRestore()
+    }
+    expect((await delayed).body.result).toBe('handled')
+    await expectPaid(id, membership)
+    expect(statusChanges.filter((s) => s.startsWith(membership))).toEqual([`${membership}:pending→active`])
   })
 })

@@ -2,9 +2,17 @@
 
 ## Unreleased
 
-**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup).** No plugin code changed.
+**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup).**
 
 - README: how to set up Payload's multi-tenant plugin so supporters can read their own memberships and list tiers, with the `canManage` change that must come with it.
+
+### Fixed
+
+A paid invoice that arrives before the checkout webhook now links the subscription and records the payment. A repeated or delayed checkout keeps the paid membership active.
+
+**Tested** by inspection of the link, payment, and claim writes.
+
+**Not-tested** locally because the checkout has no installed dependencies. Regression tests cover delivery order, retries, duplicate events, and overlapping writes.
 
 ## 0.6.0 (2026-12-30)
 

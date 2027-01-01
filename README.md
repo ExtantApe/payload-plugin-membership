@@ -133,8 +133,9 @@ On `customer.subscription.updated` the webhook reads the subscription from Strip
 status, `cancelAtPeriodEnd`, the period end and the plan from what Stripe holds at that moment. The
 event's own copy isn't used, so an older event that arrives late can't undo a cancel or bring an
 older plan back. A subscription event reaches only the membership that already holds that
-subscription's id, which `checkout.session.completed` sets. An event for any other subscription is
-ignored.
+subscription's id. Checkout links the subscription, or a paid invoice can link it first using the
+membership ID in the subscription metadata. Subscription updates and deletions for any other
+subscription are ignored.
 
 ## Options
 
