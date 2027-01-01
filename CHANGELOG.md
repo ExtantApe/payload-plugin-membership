@@ -12,9 +12,9 @@ Stripe webhooks retry transient MongoDB write conflicts with a short backoff. A 
 
 A paid invoice that arrives before the checkout webhook now links the subscription and records the payment. A repeated or delayed checkout keeps the paid membership active.
 
-**Tested** by inspection of the link, payment, and claim writes.
+**Tested** on GitHub CI: typecheck, build and the full suite (261 passed, 1 skipped), with new tests for delivery order, retries, duplicate events and overlapping writes.
 
-**Not-tested** locally because the checkout has no installed dependencies. Regression tests cover delivery order, retries, duplicate events, and overlapping writes.
+**Not-tested:** Postgres and SQLite, real Stripe, and whether the new tests fail without the change.
 
 ## 0.6.0 (2026-12-30)
 
