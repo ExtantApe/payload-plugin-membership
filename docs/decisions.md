@@ -73,3 +73,8 @@ Decided:
 - The record is two flat fields, `renewalReminderYear` and `renewalReminderSentAt`, stripped from every save. A group stripped the same way was written back empty by Payload, which would have reset the claim.
 - The membership year counts from `startedAt` (or `createdAt`), so monthly members get a yearly reminder too. Memberships set to end get none.
 
+## 2027-01-01: members are accounts in the members' collection, in 0.6.1
+
+- From a security review, directed by the head of software. Payload ids are unique only within one collection, so the member check compares the account's collection with the `users` option (default `admin.user`) as well as its id.
+- Managers are unchanged: `canManage` decides for any account, whatever its collection.
+- `startCheckout` refuses a `user` that names another collection, and accepts one with no `collection`, because server code may pass a document that carries none. `myMembership` takes a bare id, so the README asks hosts to check `req.user.collection` first.

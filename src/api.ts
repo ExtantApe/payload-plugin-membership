@@ -92,13 +92,18 @@ async function currentMembership(payload: Payload, o: ResolvedMembership, userId
  * Stripe Checkout (a subscription with the member's own amounts). Returns the
  * Checkout URL; the webhook activates it once Stripe confirms. With `scopeField`,
  * `scope` must be the site's id as a non-empty string, or this answers 404
- * before it reads anything or calls Stripe.
+ * before it reads anything or calls Stripe. `user` must be an account in the
+ * members' collection: a user whose `collection` names another one (pass
+ * `req.user` as it is) is refused with 403.
  */
 export async function startCheckout(
   payload: Payload,
   args: Choice & { user: Doc; successURL: string; cancelURL: string; scope?: string | null; wall?: { show?: boolean; name?: string | null }; renewalConsent?: { agreed?: boolean; version?: string } | null },
 ): Promise<{ url: string; membership: string }> {
   const o = membershipOf(payload)
+  // A user that names its auth collection (as `req.user` does) must be in the members' collection.
+  const from = (args.user as { collection?: unknown } | null | undefined)?.collection
+  if (from !== undefined && from !== o.users) throw new APIError('Sign in with a member account.', 403, undefined, true)
   const scope = requireScope(o, args.scope)
   if (!(await checkoutAllowed(o, payload))) throw new APIError('Memberships are not available here yet.', 503, undefined, true)
   const stripe = stripeOf(o)
@@ -526,7 +531,9 @@ export async function getBackers(payload: Payload, opts: { scope?: string | null
 
 /**
  * The signed-in member's current membership in a scope (for account pages). With `scopeField`, `scope`
- * must be the site's id as a non-empty string, or this throws.
+ * must be the site's id as a non-empty string, or this throws. `userId` is an id in the members'
+ * collection (`users`): check `req.user.collection` before passing `req.user.id`, because ids repeat
+ * across auth collections.
  */
 export async function myMembership(payload: Payload, userId: string, scope: string | null = null): Promise<Doc | null> {
   const o = membershipOf(payload)
