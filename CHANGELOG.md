@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup).**
+**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup). Postgres and SQLite sites: create and run a migration for the new hidden field on payments.**
 
 - README: how to set up Payload's multi-tenant plugin so supporters can read their own memberships and list tiers, with the `canManage` change that must come with it.
 
 ### Fixed
+
+Stripe webhooks retry transient MongoDB write conflicts with a short backoff. A retry can finish crediting a saved payment and deliver its callbacks once.
 
 A paid invoice that arrives before the checkout webhook now links the subscription and records the payment. A repeated or delayed checkout keeps the paid membership active.
 

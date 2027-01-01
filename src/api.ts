@@ -354,7 +354,7 @@ export const recordOf = (o: ResolvedMembership, m: Doc): MembershipRecord => ({
 
 async function setMembership(payload: Payload, o: ResolvedMembership, m: Doc, data: Doc): Promise<Doc> {
   const updated = (await payload.update({ collection: o.memberships as CollectionSlug, id: m.id, data: data as never, overrideAccess: true, depth: 0, context: ctx })) as Doc
-  if (data.status && data.status !== m.status && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
+  if (data.status && data.status !== m.status && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous: m.status ?? null }))
   return updated
 }
 
@@ -377,7 +377,14 @@ async function linkSubscription(payload: Payload, o: ResolvedMembership, subId: 
     throw err
   })) as Doc | null
   if (!candidate || String(candidate.id) !== id || (!checkout && candidate.stripe?.subscription && candidate.stripe.subscription !== subId)) return
-  const claim = await claimForChange(payload, o, id)
+  if (subId && candidate.stripe?.subscription === subId) return candidate
+  let claim = await claimForChange(payload, o, id)
+  for (let delay = 10; !claim && delay <= 80; delay *= 2) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    const current = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
+    if (subId && current.stripe?.subscription === subId) return current
+    claim = await claimForChange(payload, o, id)
+  }
   if (!claim) throw new Error(CHANGE_IN_PROGRESS_MESSAGE)
   try {
     const m = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
@@ -395,11 +402,48 @@ async function linkSubscription(payload: Payload, o: ResolvedMembership, subId: 
   }
 }
 
+function transientConflict(error: unknown): boolean {
+  const seen = new Set<object>()
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    seen.add(error)
+    const e = error as Doc
+    if (e.code === 112 || (Array.isArray(e.errorLabels) && e.errorLabels.includes('TransientTransactionError')) ||
+      (typeof e.hasErrorLabel === 'function' && e.hasErrorLabel('TransientTransactionError'))) return true
+    error = e.cause
+  }
+  return false
+}
+
+// Host callbacks can have external effects even when they throw.
+class CallbackFailure {
+  constructor(readonly error: unknown) {}
+}
+
+async function notify(callback: () => unknown) {
+  try {
+    await callback()
+  } catch (error) {
+    throw new CallbackFailure(error)
+  }
+}
+
 /**
  * Applies one Stripe webhook event. Safe to receive twice: payments are keyed
  * by invoice, and status updates are idempotent.
  */
 export async function handleStripeEvent(payload: Payload, event: StripeEvent): Promise<'handled' | 'ignored'> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await applyStripeEvent(payload, event)
+    } catch (error) {
+      if (error instanceof CallbackFailure) throw error.error
+      if (attempt >= 4 || !transientConflict(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt))
+    }
+  }
+}
+
+async function applyStripeEvent(payload: Payload, event: StripeEvent): Promise<'handled' | 'ignored'> {
   const o = membershipOf(payload)
   const obj = event.data.object as Doc
   switch (event.type) {
@@ -413,48 +457,74 @@ export async function handleStripeEvent(payload: Payload, event: StripeEvent): P
       const m = (await findBy(payload, o, { 'stripe.subscription': { equals: subId } })) ?? (await linkSubscription(payload, o, subId))
       if (!m) return 'ignored'
       const exists = await payload.find({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, limit: 1, depth: 0, overrideAccess: true })
-      if (exists.totalDocs) return 'ignored'
+      let payment = exists.docs[0] as Doc | undefined
+      if (payment && (!payment.pendingApplication || idOf(payment.membership) !== String(m.id))) return 'ignored'
       const paidAt = new Date(((obj.status_transitions?.paid_at as number) ?? (obj.created as number) ?? Date.now() / 1000) * 1000).toISOString()
       const share = (amount: number) => (m.amount > 0 ? Math.round((amount * obj.amount_paid) / m.amount) : 0)
       const pledges = (m.pledges ?? []).map((p: Doc) => ({ category: idOf(p.category), amount: share(p.amount) }))
-      let payment: Doc
-      try {
-        payment = (await payload.create({
-          collection: o.payments as CollectionSlug,
-          data: { membership: m.id, user: idOf(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, invoiceId: obj.id, tier: idOf(m.tier), pledges, ...(scopeOfRow(o, m) !== null ? { [o.scopeField!]: idOf(m[o.scopeField!]) } : {}) } as never,
-          overrideAccess: true,
-          context: ctx,
-          // One document, kept unique by the invoiceId index; no transaction needed. Inside one,
-          // a multi-tenant host's relationship checks run in parallel and Mongo aborts them.
-          disableTransaction: true,
-        })) as Doc
-      } catch (err) {
-        // The same invoice arrived twice at once: the unique invoiceId let the other copy record it.
-        const recorded = await payload.count({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, overrideAccess: true })
-        if (recorded.totalDocs) return 'ignored'
-        throw err // anything else (or the other copy not committed yet): fail, so Stripe retries
+      if (!payment) {
+        try {
+          payment = (await payload.create({
+            collection: o.payments as CollectionSlug,
+            data: { membership: m.id, user: idOf(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, pendingApplication: true, invoiceId: obj.id, tier: idOf(m.tier), pledges, ...(scopeOfRow(o, m) !== null ? { [o.scopeField!]: idOf(m[o.scopeField!]) } : {}) } as never,
+            overrideAccess: true,
+            context: ctx,
+            // One document, kept unique by the invoiceId index; no transaction needed. Inside one,
+            // a multi-tenant host's relationship checks run in parallel and Mongo aborts them.
+            disableTransaction: true,
+          })) as Doc
+        } catch (err) {
+          if (transientConflict(err)) throw err
+          // The same invoice arrived twice at once: the unique invoiceId let the other copy record it.
+          const recorded = await payload.count({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, overrideAccess: true })
+          if (recorded.totalDocs) return 'ignored'
+          throw err // anything else (or the other copy not committed yet): fail, so Stripe retries
+        }
       }
       const periodEnd = obj.lines?.data?.[0]?.period?.end as number | undefined
-      // Atomic writes outside a transaction, so two invoices paid at once both count: the total
-      // goes up with $inc, and only the delivery that actually flips the status reports it.
+      // Commit the invoice marker and membership credit together. Only the
+      // delivery that commits them owns the callbacks for this payment.
       const memberships = o.memberships as CollectionSlug
-      await payload.db.updateOne({
-        collection: memberships,
-        id: m.id,
-        data: { totalPaid: { $inc: obj.amount_paid }, ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) } as never,
-        returning: false,
-      })
-      const activated =
-        m.status !== 'active' &&
-        (await payload.db.updateOne({ collection: memberships, where: { and: [{ id: { equals: m.id } }, { status: { not_equals: 'active' } }] }, data: { status: 'active' } as never }))
-      const updated = (await payload.findByID({ collection: memberships, id: m.id, depth: 0, overrideAccess: true })) as Doc
-      if (activated && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
-      if (o.onPayment)
-        await o.onPayment({
-          payload,
-          membership: recordOf(o, updated),
-          payment: { id: String(payment.id), membership: String(m.id), user: String(idOf(m.user)), amount: obj.amount_paid, currency: payment.currency, paidAt, invoiceId: obj.id, pledges: pledges as never, tier: idOf(m.tier), scope: scopeOfRow(o, m) },
+      const transactionID = await payload.db.beginTransaction()
+      const req = transactionID == null ? undefined : { transactionID }
+      let ownsPayment = false
+      let credited = false
+      let updated: Doc
+      let previous: MembershipStatus
+      try {
+        const claimed = await payload.db.updateOne({
+          collection: o.payments as CollectionSlug, req,
+          where: { and: [{ id: { equals: payment.id } }, { pendingApplication: { equals: true } }] },
+          data: { pendingApplication: false } as never,
         })
+        if (!claimed) {
+          if (req) await payload.db.commitTransaction(req.transactionID)
+          return 'ignored'
+        }
+        ownsPayment = true
+        const current = await payload.db.findOne({ collection: memberships, where: { id: { equals: m.id } }, req })
+        if (!current) throw new Error('Payment membership missing')
+        previous = (current as Doc).status
+        updated = await payload.db.updateOne({
+          collection: memberships, id: m.id, req,
+          data: { totalPaid: { $inc: payment.amount }, status: 'active', ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) } as never,
+        }) as Doc
+        credited = true
+        if (req) await payload.db.commitTransaction(req.transactionID)
+      } catch (error) {
+        if (req) await payload.db.rollbackTransaction(req.transactionID)
+        else if (ownsPayment && !credited) {
+          await payload.db.updateOne({ collection: o.payments as CollectionSlug, id: payment.id, data: { pendingApplication: true } as never })
+        }
+        throw error
+      }
+      const receipt: PaymentRecord = {
+        id: String(payment.id), membership: String(m.id), user: String(idOf(payment.user)), amount: payment.amount,
+        currency: payment.currency, paidAt: payment.paidAt, invoiceId: obj.id, tier: idOf(payment.tier),
+        pledges: (payment.pledges ?? []).map((p: Doc) => ({ category: String(idOf(p.category)), amount: p.amount })), scope: scopeOfRow(o, m),
+      }
+      if (previous !== 'active' && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous }))
+      if (o.onPayment) await notify(() => o.onPayment!({ payload, membership: recordOf(o, updated), payment: receipt }))
       return 'handled'
     }
     case 'invoice.payment_failed': {

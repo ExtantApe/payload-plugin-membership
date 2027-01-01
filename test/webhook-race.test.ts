@@ -19,6 +19,8 @@ const paid: PaymentRecord[] = []
 const statusChanges: string[] = []
 /** Makes the next payment write fail, as a database outage would. */
 let failNextPaymentWrite = false
+let membershipConflict: Error | undefined
+let attempts: unknown[] | undefined
 /** While set, writes made with `context.holdForTest` wait here. */
 let hold: Promise<void> | null = null
 
@@ -78,7 +80,15 @@ beforeAll(async () => {
               ...c,
               hooks: {
                 ...c.hooks,
-                beforeChange: [...(c.hooks?.beforeChange ?? []), async ({ data, context }) => (context.holdForTest && hold ? (await hold, data) : data)],
+                beforeChange: [...(c.hooks?.beforeChange ?? []), ({ data, req }) => {
+                  attempts?.push(req.transactionID)
+                  if (membershipConflict) {
+                    const error = membershipConflict
+                    membershipConflict = undefined
+                    throw error
+                  }
+                  return data
+                }, async ({ data, context }) => (context.holdForTest && hold ? (await hold, data) : data)],
                 afterChange: [
                   ...(c.hooks?.afterChange ?? []),
                   async ({ doc, previousDoc, req }) => {
@@ -286,6 +296,69 @@ describe('the first paid invoice and checkout', () => {
       }
       await expectPaid(id, membership)
     }
+  })
+
+  it.each(['invoice.paid', 'invoice.payment_failed', 'checkout.session.completed'])('retries a membership update conflict for %s', async (type) => {
+    const { membership, sub, checkout } = await pendingMember()
+    if (type === 'invoice.payment_failed') expect((await deliver(checkout)).status).toBe(200)
+    const id = `in_conflict_${seq}`
+    const e = type === 'invoice.paid' ? invoice(id, sub, 1_802_592_000)
+      : type === 'checkout.session.completed' ? checkout : event(type, { subscription: sub })
+    const before = statusChanges.length
+    membershipConflict = type === 'invoice.payment_failed'
+      ? new Error('wrapped', { cause: { errorLabels: ['TransientTransactionError'] } })
+      : Object.assign(new Error('write conflict'), { code: 112 })
+    attempts = []
+    try {
+      expect((await deliver(e)).body.result).toBe('handled')
+      expect(attempts).toHaveLength(2)
+      expect(new Set(attempts).size).toBe(2)
+    } finally {
+      membershipConflict = undefined
+      attempts = undefined
+    }
+    const transitions = type === 'invoice.paid' ? ['pending→incomplete', 'incomplete→active']
+      : type === 'invoice.payment_failed' ? ['incomplete→past_due'] : ['pending→incomplete']
+    expect(statusChanges.slice(before)).toEqual(transitions.map((change) => `${membership}:${change}`))
+    if (type === 'invoice.paid') await expectPaid(id, membership)
+    else expect((await get(membership)).status).toBe(type === 'invoice.payment_failed' ? 'past_due' : 'incomplete')
+  })
+
+  it('returns 500 after persistent conflicts and allows Stripe to redeliver', async () => {
+    const { membership, sub } = await member()
+    const e = event('invoice.payment_failed', { subscription: sub })
+    const update = vi.spyOn(payload, 'update').mockRejectedValue(Object.assign(new Error('write conflict'), { code: 112 }))
+    try {
+      expect((await deliver(e)).status).toBe(500)
+      expect(update).toHaveBeenCalledTimes(5)
+    } finally {
+      update.mockRestore()
+    }
+    expect((await deliver(e)).body.result).toBe('handled')
+    expect((await get(membership)).status).toBe('past_due')
+  })
+
+  it('finishes a payment saved before the membership could be credited', async () => {
+    const { membership, sub } = await member()
+    const m = await get(membership)
+    const id = `in_pending_${seq}`
+    await payload.create({
+      collection: 'membership-payments' as never,
+      data: { membership, user: m.user, invoiceId: id, amount: 500, currency: 'usd', paidAt: new Date().toISOString(), pendingApplication: true } as never,
+    })
+    const e = invoice(id, sub, 1_802_592_000)
+    expect((await deliver(e)).body.result).toBe('handled')
+    expect((await deliver(e)).body.result).toBe('ignored')
+    await expectPaid(id, membership)
+    expect((await get(membership)).currentPeriodEnd).toBe(new Date(1_802_592_000 * 1000).toISOString())
+  })
+
+  it('acknowledges simultaneous first invoice and checkout without redelivery', async () => {
+    const { membership, sub, checkout } = await pendingMember()
+    const id = `in_simultaneous_${seq}`
+    const results = await Promise.all([deliver(checkout), deliver(invoice(id, sub, 1_802_592_000))])
+    expect(results.map((result) => result.body.result)).toEqual(['handled', 'handled'])
+    await expectPaid(id, membership)
   })
 
   it('retries a failed Stripe read', async () => {
