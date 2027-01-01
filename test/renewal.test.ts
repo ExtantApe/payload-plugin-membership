@@ -132,7 +132,7 @@ describe('the renewal box at checkout', () => {
     expect(bad.status).toBe(400)
 
     const u = await user('Yan')
-    const post = (b: Doc) => checkoutEndpoint.handler({ payload, user: u, json: async () => b, url: 'https://example.org/api/memberships/checkout' } as never)
+    const post = (b: Doc) => checkoutEndpoint.handler({ payload, user: { ...u, collection: 'users' }, json: async () => b, url: 'https://example.org/api/memberships/checkout' } as never)
     const unticked = await post({ tier: String(tier.id), interval: 'month' })
     expect(unticked.status).toBe(400)
     expect(await unticked.json()).toMatchObject({ code: RENEWAL_CONSENT_REQUIRED })

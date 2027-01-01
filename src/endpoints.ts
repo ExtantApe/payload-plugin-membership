@@ -1,6 +1,6 @@
 import type { CollectionSlug, Endpoint, PayloadRequest } from 'payload'
 
-import { membershipRole, wallShowChange } from './access.js'
+import { inMembersCollection, membershipRole, wallShowChange } from './access.js'
 import { cancelMembership, changeMembership, handleStripeEvent, knownScope, membershipOf, portalLink, startCheckout } from './api.js'
 import { logSafely, nameOf } from './log.js'
 import { renewalConsentFor } from './renewal.js'
@@ -106,8 +106,10 @@ export const checkoutEndpoint: Endpoint = {
   method: 'post',
   handler: async (req) => {
     if (!req.user) return json({ error: 'Sign in first.' }, 401)
+    const o = membershipOf(req.payload)
+    // A membership belongs to an account in the members' collection; ids repeat across auth collections.
+    if (!inMembersCollection(o, req.user)) return json({ error: 'Sign in with a member account.' }, 403)
     try {
-      const o = membershipOf(req.payload)
       const b = await body(req)
       const base = origin(req)
       const result = await startCheckout(req.payload, {

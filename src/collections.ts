@@ -2,7 +2,7 @@ import { APIError } from 'payload'
 import type { Access, CollectionBeforeChangeHook, CollectionConfig, CollectionSlug, Field, FieldAccess, FieldHook, PayloadRequest, Where } from 'payload'
 import { generateKeyBetween } from 'payload/shared'
 
-import { inVersions, managerReaches, managerScope, matchesWhere, viaMembership, wallShowChange, wallShowOpen } from './access.js'
+import { inMembersCollection, inVersions, isMemberOf, managerReaches, managerScope, matchesWhere, viaMembership, wallShowChange, wallShowOpen } from './access.js'
 import type { ResolvedMembership } from './types.js'
 
 const idOf = (v: unknown) => (v && typeof v === 'object' ? String((v as { id: unknown }).id) : v ? String(v) : null)
@@ -74,8 +74,11 @@ const reminderField = (name: string, type: 'number' | 'date', read: FieldAccess)
     admin: { readOnly: true },
   }) as Field
 
-/** Only the member whose row it is. */
-const memberOnly: FieldAccess = ({ req, doc }) => Boolean(req.user) && String(idOf((doc as { user?: unknown } | undefined)?.user)) === String(req.user!.id)
+/** Only the member whose row it is: an account in the members' collection with the row's user id. */
+const memberOnly =
+  (o: ResolvedMembership): FieldAccess =>
+  ({ req, doc }) =>
+    isMemberOf(o, req.user, (doc as { user?: unknown } | undefined)?.user)
 
 /**
  * Update access for `wall.show`, by the rule the wall endpoint uses (`wallShowChange`): the member
@@ -136,14 +139,20 @@ function referencedFields(where: Where): string[] {
   return Object.entries(where).flatMap(([k, v]) => (k === 'and' || k === 'or' ? (v as Where[]).flatMap(referencedFields) : [k.split('.')[0]!]))
 }
 
+/** Matches no row on any adapter: every membership and payment has a user. */
+const NO_ROWS: Where = { and: [{ user: { exists: true } }, { user: { exists: false } }] }
+
 /** Managers read what `canManage` reaches and members their own rows; anyone else gets nothing. */
 function ownOrScoped(o: ResolvedMembership, via: Via = (w) => w, target?: string): Access {
   return async ({ req }) => {
     if (!req.user) return false
-    const own = { user: { equals: req.user.id } } satisfies Where
+    // Own rows only for an account in the members' collection: ids repeat across auth collections.
+    // Anyone else owns no rows, and gets a query that matches none (an empty list, as before, not a 403).
+    const own: Where = inMembersCollection(o, req.user) ? { user: { equals: req.user.id } } : NO_ROWS
     const scope = await managerScope(o, req, target ? { collection: target, via } : undefined)
     if (scope === true) return true
-    return scope ? ({ or: [via(scope), own] } satisfies Where) : own
+    if (scope) return own === NO_ROWS ? via(scope) : ({ or: [via(scope), own] } satisfies Where)
+    return own
   }
 }
 
@@ -435,7 +444,7 @@ export function membershipsCollection(o: ResolvedMembership): CollectionConfig {
         admin: { description: 'Members choose whether and how they appear; nothing is public otherwise. A manager can clear the box to hide an entry. Only the member can show it again.' },
         fields: [
           { name: 'show', label: 'Show on the backers wall', type: 'checkbox', defaultValue: false, access: { update: wallShow(o) }, hooks: fresh(false) },
-          { name: 'name', label: 'Name on the wall', type: 'text', maxLength: 80, access: { update: memberOnly }, hooks: fresh() },
+          { name: 'name', label: 'Name on the wall', type: 'text', maxLength: 80, access: { update: memberOnly(o) }, hooks: fresh() },
         ],
       },
       // Stripe references: managers only, never in public responses.

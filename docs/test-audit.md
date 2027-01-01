@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 2027-01-01: which accounts are members
+
+| Promise | Test |
+|---|---|
+| An account from another auth collection with a member's id is not the member: endpoints, reads, checkout | `auth-collections` |
+| Managers keep what `canManage` gives, in any collection | `auth-collections` |
+
+Gaps: GraphQL, Postgres and SQLite are not run.
+
 ## 2026-12-19: renewal consent and the yearly reminder
 
 ### Covered

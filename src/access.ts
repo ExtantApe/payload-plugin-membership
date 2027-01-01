@@ -198,6 +198,17 @@ export async function managerReaches(
   return reached
 }
 
+/**
+ * Whether the signed-in user is an account in the members' auth collection (`users`). Ids are only
+ * unique within one collection, so an account from any other collection is never a member, whatever
+ * its id. Payload always sets `collection` on `req.user`; a user without it is not a member either.
+ */
+export const inMembersCollection = (o: Pick<ResolvedMembership, 'users'>, user: unknown): user is { id: unknown; collection: string } =>
+  Boolean(user && typeof user === 'object' && (user as { collection?: unknown }).collection === o.users)
+
+/** The signed-in user's row in the members' collection is this one: same collection and same id. */
+export const isMemberOf = (o: Pick<ResolvedMembership, 'users'>, user: unknown, rowUser: unknown): boolean => inMembersCollection(o, user) && same(rowUser, user.id)
+
 /** Who the signed-in user is to one membership: its member, a manager who reaches it, or nobody. */
 export type MembershipRole = 'member' | 'manager' | null
 
@@ -205,11 +216,12 @@ type Row = { id?: unknown; user?: unknown } | null | undefined
 
 /**
  * The one answer to who someone is to a membership. The member's own row comes first, so a manager
- * who is also the member counts as the member. A manager is judged on this very row.
+ * who is also the member counts as the member. Only an account in the members' collection can be the
+ * member. A manager is judged on this very row.
  */
-export async function membershipRole(o: Pick<ResolvedMembership, 'canManage' | 'memberships'>, req: PayloadRequest, row: Row): Promise<MembershipRole> {
+export async function membershipRole(o: Pick<ResolvedMembership, 'canManage' | 'memberships' | 'users'>, req: PayloadRequest, row: Row): Promise<MembershipRole> {
   if (!req.user || !row) return null
-  if (same(row.user, req.user.id)) return 'member'
+  if (isMemberOf(o, req.user, row.user)) return 'member'
   return row.id != null && (await managerReaches(o, req, o.memberships, row.id)) ? 'manager' : null
 }
 
@@ -219,7 +231,7 @@ export async function membershipRole(o: Pick<ResolvedMembership, 'canManage' | '
  * reaches the row may only hide it (exactly `false`), and nobody else may change it.
  */
 export async function wallShowChange(
-  o: Pick<ResolvedMembership, 'canManage' | 'memberships'>,
+  o: Pick<ResolvedMembership, 'canManage' | 'memberships' | 'users'>,
   req: PayloadRequest,
   row: Row,
   show: unknown,
@@ -234,7 +246,7 @@ export async function wallShowChange(
  * gets the box while the entry is shown and loses it once it is hidden. The stored row is read here,
  * because the data Payload passes at this point can be unsaved form values. A row that can't be read is no.
  */
-export async function wallShowOpen(o: Pick<ResolvedMembership, 'canManage' | 'memberships'>, req: PayloadRequest, id: unknown): Promise<boolean> {
+export async function wallShowOpen(o: Pick<ResolvedMembership, 'canManage' | 'memberships' | 'users'>, req: PayloadRequest, id: unknown): Promise<boolean> {
   if (!req.user || id == null || id === '') return false
   try {
     const stored = (await req.payload.findByID({
