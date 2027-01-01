@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup).** No plugin code changed.
+
+- README: how to set up Payload's multi-tenant plugin so supporters can read their own memberships and list tiers, with the `canManage` change that must come with it.
+
 ## 0.6.0 (2026-12-30)
 
 **Security release: no. Host action: none.** Both new options are off unless you set them.

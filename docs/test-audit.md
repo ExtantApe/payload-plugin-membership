@@ -331,3 +331,9 @@ Suite before: 10 tests. After: 19. Sources: the README, the option docs in `src/
 
 - Multi-site scoping (`scopeField`, `scopeOf`) is untested. It keeps one site's tiers, memberships and backers out of another's, so it is a data-leak boundary. It needs a second Payload instance configured with a scope field.
 - The two-webhooks-at-once race (the unique `invoiceId` catch) is untested. It protects money from being counted twice, and needs concurrent event delivery against a real replica set.
+
+## 2026-12-31: multi-tenant setup for supporters
+
+Covered by `test/multi-tenant-supporters.test.ts`: the tenant plugin's defaults, then the README setup (own rows only, a manager held to one site, signed-out reads held to the request's site).
+
+Skipped: GraphQL (same access rules as REST).
