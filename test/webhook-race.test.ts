@@ -338,6 +338,38 @@ describe('the first paid invoice and checkout', () => {
     expect((await get(membership)).status).toBe('past_due')
   })
 
+  it('credits a saved payment once after a membership write failure', async () => {
+    const { membership, sub } = await member()
+    const id = `in_credit_${seq}`
+    const e = invoice(id, sub, 1_802_592_000)
+    const changes = statusChanges.length
+    const updateOne = payload.db.updateOne.bind(payload.db)
+    let failCredit = true
+    const update = vi.spyOn(payload.db, 'updateOne').mockImplementation(async (args) => {
+      if (failCredit && args.collection === 'memberships') {
+        failCredit = false
+        throw new Error('Membership credit failed')
+      }
+      return updateOne(args)
+    })
+    try {
+      expect((await deliver(e)).status).toBe(500)
+    } finally {
+      update.mockRestore()
+    }
+    expect(await paymentsFor(id)).toBe(1)
+    expect(await get(membership)).toMatchObject({ status: 'incomplete', totalPaid: 0 })
+    expect(statusChanges.slice(changes)).toEqual([])
+    expect(paid.filter((p) => p.invoiceId === id)).toHaveLength(0)
+
+    for (const result of ['handled', 'ignored']) {
+      expect(await deliver(e)).toMatchObject({ status: 200, body: { result } })
+      await expectPaid(id, membership)
+      expect((await get(membership)).currentPeriodEnd).toBe(new Date(1_802_592_000 * 1000).toISOString())
+      expect(statusChanges.slice(changes)).toEqual([`${membership}:incomplete→active`])
+    }
+  })
+
   it('finishes a payment saved before the membership could be credited', async () => {
     const { membership, sub } = await member()
     const m = await get(membership)

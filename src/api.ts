@@ -491,6 +491,7 @@ async function applyStripeEvent(payload: Payload, event: StripeEvent): Promise<'
       let credited = false
       let updated: Doc
       let previous: MembershipStatus
+      let activated = false
       try {
         const claimed = await payload.db.updateOne({
           collection: o.payments as CollectionSlug, req,
@@ -505,10 +506,14 @@ async function applyStripeEvent(payload: Payload, event: StripeEvent): Promise<'
         const current = await payload.db.findOne({ collection: memberships, where: { id: { equals: m.id } }, req })
         if (!current) throw new Error('Payment membership missing')
         previous = (current as Doc).status
-        updated = await payload.db.updateOne({
-          collection: memberships, id: m.id, req,
-          data: { totalPaid: { $inc: payment.amount }, status: 'active', ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) } as never,
-        }) as Doc
+        const credit = { totalPaid: { $inc: payment.amount }, ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) }
+        const activation = previous !== 'active' && await payload.db.updateOne({
+          collection: memberships, req,
+          where: { and: [{ id: { equals: m.id } }, { status: { not_equals: 'active' } }] },
+          data: { ...credit, status: 'active' } as never,
+        })
+        activated = Boolean(activation)
+        updated = (activation || await payload.db.updateOne({ collection: memberships, id: m.id, req, data: credit as never })) as Doc
         credited = true
         if (req) await payload.db.commitTransaction(req.transactionID)
       } catch (error) {
@@ -523,7 +528,7 @@ async function applyStripeEvent(payload: Payload, event: StripeEvent): Promise<'
         currency: payment.currency, paidAt: payment.paidAt, invoiceId: obj.id, tier: idOf(payment.tier),
         pledges: (payment.pledges ?? []).map((p: Doc) => ({ category: String(idOf(p.category)), amount: p.amount })), scope: scopeOfRow(o, m),
       }
-      if (previous !== 'active' && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous }))
+      if (activated && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous }))
       if (o.onPayment) await notify(() => o.onPayment!({ payload, membership: recordOf(o, updated), payment: receipt }))
       return 'handled'
     }
