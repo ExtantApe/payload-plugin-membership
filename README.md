@@ -85,6 +85,15 @@ In Stripe, add a webhook endpoint `https://<your site>/api/memberships/stripe-we
 Amounts are in cents. Server code can call `startCheckout`, `changeMembership`, `cancelMembership`,
 `portalLink`, `myMembership`, `getBackers`, `renewalConsentFor` and `sendRenewalReminders` directly.
 
+Only accounts in the members' collection are members: the `users` option, or `admin.user` when you
+don't set it. On a site with more than one auth collection,
+an account from another one never counts as the member of a membership, even when its id is the
+same: it can't start a checkout (403), and it reaches memberships and payments only through
+`canManage`. `startCheckout` refuses a `user` whose `collection` names another collection, and
+`myMembership` takes an id, so check `req.user.collection` before passing `req.user.id`. Payload
+fills in `admin.user` on a Local API `user` that has no `collection`, so when `users` is a different
+collection, set `collection` on the user you pass.
+
 When two saves reach one record at the same moment, MongoDB keeps one and refuses the other. Over REST
 the refused save answers 409 (`Another change to this record was being saved at the same moment, so
 this one was not saved. Try again.`) and nothing of it is stored, so send it again. This covers

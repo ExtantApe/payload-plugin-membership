@@ -1,10 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2027-01-01)
 
-**Security release: no. Host action: multi-tenant sites should read [Multi-tenant setup](README.md#multi-tenant-setup).** No plugin code changed.
+**Security release: yes. Host action: update, above all sites with more than one auth collection. Multi-tenant sites should also read [Multi-tenant setup](README.md#multi-tenant-setup).**
 
+### Fixed
+
+- Only accounts in the members' collection (the `users` option, `admin.user` unless you set it) count as members. The member endpoints, the wall name and show rules, and reads of memberships and payments now check the account's collection as well as its id. Accounts in other collections reach memberships only through `canManage`, as before.
+- Checkout answers 403 to an account from another auth collection. `startCheckout` refuses a `user` whose `collection` names another collection; a user object without `collection` is taken as a member account, as before.
+
+### Docs
+
+- README: which accounts are members, and that `myMembership` takes an id in the members' collection.
 - README: how to set up Payload's multi-tenant plugin so supporters can read their own memberships and list tiers, with the `canManage` change that must come with it.
+
+### Tested
+
+- New tests on a site with `users` and `admins` auth collections whose accounts share ids: the member endpoints, reads of memberships and payments, checkout from the endpoint and from `startCheckout`, a manager with a member's id, and a manager keeping what `canManage` gives. Members and single-collection sites behave as before in the existing tests; one existing test now passes `collection` on its user, as Payload does.
+- The full suite, typecheck and leak check pass on MongoDB, and the new tests fail without the change. Postgres and SQLite remain untested.
 
 ## 0.6.0 (2026-12-30)
 
