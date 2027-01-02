@@ -520,6 +520,7 @@ export function paymentsCollection(o: ResolvedMembership): CollectionConfig {
       { name: 'user', type: 'relationship', relationTo: o.users as never, required: true, index: true },
       { type: 'row', fields: [{ name: 'amount', type: 'number', required: true, admin: { width: '33%' } }, { name: 'currency', type: 'text', required: true, admin: { width: '33%' } }, { name: 'paidAt', type: 'date', required: true, index: true, admin: { width: '34%' } }] },
       { name: 'invoiceId', type: 'text', required: true, unique: true },
+      { name: 'pendingApplication', type: 'checkbox', admin: { hidden: true } },
       { name: 'tier', type: 'relationship', relationTo: o.tiers as never },
       { name: 'pledges', type: 'array', fields: [{ name: 'category', type: 'relationship', relationTo: o.categories as never }, { name: 'amount', type: 'number' }] },
     ],

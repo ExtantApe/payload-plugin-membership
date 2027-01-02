@@ -10,6 +10,11 @@ import type { Interval, MembershipRecord, MembershipStatus, PaymentRecord, Resol
 
 type Doc = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const idOf = (v: unknown) => (v && typeof v === 'object' ? String((v as { id: unknown }).id) : v ? String(v) : null)
+function rawId(value: unknown): string | number | null {
+  const id = value && typeof value === 'object' && 'id' in value ? value.id : value
+  return typeof id === 'number' || typeof id === 'string' ? id : null
+}
+
 const ctx = { membershipSync: true }
 
 export const membershipOf = (payload: Payload): ResolvedMembership => payload.config.custom?.membership as ResolvedMembership
@@ -37,31 +42,38 @@ export type Choice = { tier?: string | null; pledges?: { category: string; amoun
 
 type Line = { product: string; name: string; amount: number }
 
+type PricedChoice = { kind: 'tier' | 'pledge'; lines: Line[]; tier: Doc | null; pledges: { category: string | number; amount: number }[]; scopeId: string | number | null }
+
 /** Validates a choice and turns it into priced lines (creating Stripe products on first use). */
-async function linesFor(payload: Payload, o: ResolvedMembership, choice: Choice, scope: string | null): Promise<{ kind: 'tier' | 'pledge'; lines: Line[]; tier: Doc | null; pledges: { category: string; amount: number }[] }> {
+async function linesFor(payload: Payload, o: ResolvedMembership, choice: Choice, scope: string | null): Promise<PricedChoice> {
   if (choice.interval !== 'month' && choice.interval !== 'year') throw new APIError('Choose monthly or yearly.', 400, undefined, true)
   // With `scopeField`, a row counts only when its own site is this exact site; a row with no site never does.
   if (o.scopeField && knownScope(scope) === null) throw notFound()
   const inScope = (d: Doc) => !o.scopeField || (scope !== null && idOf(d[o.scopeField]) === scope)
+  const scopeIdOf = (d: Doc) => o.scopeField ? rawId(d[o.scopeField]) : null
   if (choice.tier) {
     const tier = (await payload.findByID({ collection: o.tiers as CollectionSlug, id: choice.tier, depth: 0, overrideAccess: true, disableErrors: true })) as Doc | null
     const price = tier?.[choice.interval === 'month' ? 'monthly' : 'yearly']
     if (!tier || !tier.active || !inScope(tier) || !(price > 0)) throw new APIError('That tier isn’t available.', 400, undefined, true)
-    return { kind: 'tier', tier, pledges: [], lines: [{ product: await productFor(payload, o, o.tiers, tier), name: tier.name, amount: Math.round(price) }] }
+    return { kind: 'tier', tier, scopeId: scopeIdOf(tier), pledges: [], lines: [{ product: await productFor(payload, o, o.tiers, tier), name: tier.name, amount: Math.round(price) }] }
   }
   const pledges = (choice.pledges ?? []).filter((p) => p && p.category && Number(p.amount) > 0).map((p) => ({ category: String(p.category), amount: Math.round(Number(p.amount)) }))
   if (pledges.length === 0) throw new APIError('Choose a tier, or at least one category with an amount.', 400, undefined, true)
   if (pledges.length > 20) throw new APIError('Choose at most 20 categories.', 400, undefined, true)
   if (new Set(pledges.map((p) => p.category)).size !== pledges.length) throw new APIError('Each category once, please.', 400, undefined, true)
   const lines: Line[] = []
+  const resolved: PricedChoice['pledges'] = []
+  let scopeId: PricedChoice['scopeId'] = null
   for (const p of pledges) {
     const cat = (await payload.findByID({ collection: o.categories as CollectionSlug, id: p.category, depth: 0, overrideAccess: true, disableErrors: true })) as Doc | null
     if (!cat || !cat.active || !inScope(cat)) throw new APIError('One of those categories isn’t available.', 400, undefined, true)
     const minimum = (Number(cat.minimum) || 0) * (choice.interval === 'year' ? 12 : 1)
     if (p.amount < Math.max(minimum, 50)) throw new APIError(`The minimum for ${cat.name} is ${(Math.max(minimum, 50) / 100).toFixed(2)}.`, 400, undefined, true)
+    resolved.push({ category: cat.id, amount: p.amount })
+    scopeId = scopeIdOf(cat)
     lines.push({ product: await productFor(payload, o, o.categories, cat), name: cat.name, amount: p.amount })
   }
-  return { kind: 'pledge', tier: null, pledges, lines }
+  return { kind: 'pledge', tier: null, pledges: resolved, lines, scopeId }
 }
 
 async function productFor(payload: Payload, o: ResolvedMembership, slug: string, doc: Doc): Promise<string> {
@@ -110,7 +122,7 @@ export async function startCheckout(
   if (await currentMembership(payload, o, String(args.user.id), scope)) throw new APIError('You already have a membership: change it instead.', 409, undefined, true)
   // With the renewal box on, an unticked box or old wording is refused before anything is stored or sent to Stripe.
   const consent = await checkRenewalConsent(payload, { interval: args.interval, scope, answer: args.renewalConsent })
-  const { kind, lines, tier, pledges } = await linesFor(payload, o, args, scope)
+  const { kind, lines, tier, pledges, scopeId } = await linesFor(payload, o, args, scope)
   const previous = (
     await payload.find({ collection: o.memberships as CollectionSlug, where: { and: [{ user: { equals: args.user.id } }, { 'stripe.customer': { exists: true } }] }, sort: '-createdAt', limit: 1, depth: 0, overrideAccess: true })
   ).docs[0] as Doc | undefined
@@ -128,7 +140,7 @@ export async function startCheckout(
       status: 'pending',
       wall: { show: Boolean(args.wall?.show), name: args.wall?.name?.trim().slice(0, 80) || null },
       ...(consent ? { renewalConsent: consent } : {}),
-      ...(o.scopeField ? { [o.scopeField]: scope } : {}),
+      ...(o.scopeField ? { [o.scopeField]: scopeId } : {}),
     } as never,
     overrideAccess: true,
     context: ctx,
@@ -209,17 +221,17 @@ async function planToApply(payload: Payload, o: ResolvedMembership, m: Doc, live
   const site = scopeOfRow(o, m)
   const usable = (d: Doc | null) => Boolean(d) && (!o.scopeField || (site !== null && idOf(d![o.scopeField]) === site))
   const rows: [string, string][] = plan.kind === 'tier' ? [[o.tiers, plan.tier!]] : plan.pledges.map((p) => [o.categories, p.category])
-  const names: string[] = []
+  const docs: Doc[] = []
   for (const [slug, id] of rows) {
     const row = (await payload.findByID({ collection: slug as CollectionSlug, id, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as Doc | null
-    if (!usable(row)) {
+    if (!row || !usable(row)) {
       logSafely(payload, 'warn', { membership: String(m.id) }, 'Membership: the plan on the Stripe subscription names a tier or category that isn’t available, so the membership was left as it is')
       return null
     }
-    names.push(String(row!.name))
+    docs.push(row)
   }
   const user = (await payload.findByID({ collection: o.users as CollectionSlug, id: idOf(m.user)!, depth: 0, overrideAccess: true, disableErrors: true }).catch(() => null)) as Doc | null
-  return { kind: plan.kind, tier: plan.tier, pledges: plan.pledges, amount: plan.amount, label: `${user?.name || user?.email || 'Member'} · ${names.join(', ')}`.slice(0, 200) }
+  return { kind: plan.kind, tier: plan.kind === 'tier' ? docs[0]!.id : null, pledges: plan.pledges.map((p, i) => ({ ...p, category: docs[i]!.id })), amount: plan.amount, label: `${user?.name || user?.email || 'Member'} · ${docs.map((d) => d.name).join(', ')}`.slice(0, 200) }
 }
 
 /** What a member is told when Stripe took the change and the membership's own save lost to another save made at the same moment. */
@@ -276,25 +288,25 @@ export async function changeMembership(payload: Payload, membershipId: string, c
   const m = (await payload.findByID({ collection: o.memberships as CollectionSlug, id: membershipId, depth: 1, overrideAccess: true })) as Doc
   if (!m.stripe?.subscription || !['active', 'past_due'].includes(m.status)) throw new APIError('Only a running membership can be changed.', 409, undefined, true)
   const scope = o.scopeField ? requireScope(o, idOf(m[o.scopeField])) : null
-  const { kind, lines, tier, pledges } = await linesFor(payload, o, { ...choice, interval: m.interval }, scope)
+  const priced = await linesFor(payload, o, { ...choice, interval: m.interval }, scope)
   const stripe = stripeOf(o)
   // One change of plan at a time: two at once would each swap the same items and Stripe could end
   // up billing both. A second change is refused here, before Stripe hears of it.
   const claim = await claimForChange(payload, o, m.id)
   if (!claim) throw new APIError(CHANGE_IN_PROGRESS_MESSAGE, 409, undefined, true)
   try {
-    return await changeClaimed(payload, o, stripe, m, { kind, lines, tier, pledges })
+    return await changeClaimed(payload, o, stripe, m, priced)
   } finally {
     await releaseChange(payload, o, m.id, claim)
   }
 }
 
-async function changeClaimed(payload: Payload, o: ResolvedMembership, stripe: StripeLike, read: Doc, { kind, lines, tier, pledges }: { kind: 'tier' | 'pledge'; lines: Line[]; tier: Doc | null; pledges: { category: string; amount: number }[] }): Promise<Doc> {
+async function changeClaimed(payload: Payload, o: ResolvedMembership, stripe: StripeLike, read: Doc, { kind, lines, tier, pledges }: PricedChoice): Promise<Doc> {
   // Read again now that the claim is held: an earlier change may have finished in between.
   const m = (await payload.findByID({ collection: o.memberships as CollectionSlug, id: read.id, depth: 1, overrideAccess: true })) as Doc
   if (!m.stripe?.subscription || m.stripe.subscription !== read.stripe.subscription || m.interval !== read.interval || !['active', 'past_due'].includes(m.status)) throw new APIError('Only a running membership can be changed.', 409, undefined, true)
   const sub = await stripe.subscriptions.retrieve(m.stripe.subscription)
-  const plan: Plan = { kind, tier: tier ? String(tier.id) : null, pledges, amount: lines.reduce((sum, l) => sum + l.amount, 0) }
+  const plan: Plan = { kind, tier: tier ? String(tier.id) : null, pledges: pledges.map((p) => ({ ...p, category: String(p.category) })), amount: lines.reduce((sum, l) => sum + l.amount, 0) }
   // The same change sent twice against the same subscription items is one change to Stripe.
   const items = sub.items.data.map((i) => i.id)
   const idempotencyKey = `membership-change-${createHash('sha256').update(JSON.stringify([String(m.id), plan.kind, plan.tier, plan.pledges.map((p) => [p.category, p.amount]), plan.amount, [...items].sort()])).digest('hex')}`
@@ -359,7 +371,7 @@ export const recordOf = (o: ResolvedMembership, m: Doc): MembershipRecord => ({
 
 async function setMembership(payload: Payload, o: ResolvedMembership, m: Doc, data: Doc): Promise<Doc> {
   const updated = (await payload.update({ collection: o.memberships as CollectionSlug, id: m.id, data: data as never, overrideAccess: true, depth: 0, context: ctx })) as Doc
-  if (data.status && data.status !== m.status && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
+  if (data.status && data.status !== m.status && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous: m.status ?? null }))
   return updated
 }
 
@@ -371,77 +383,170 @@ const subscriptionIdOf = (obj: Doc): string | null =>
   idOf(obj.subscription) ?? idOf(obj.parent?.subscription_details?.subscription) ?? idOf(obj.lines?.data?.[0]?.parent?.subscription_item_details?.subscription) ?? null
 const periodEndOf = (sub: Doc): number | undefined => sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end
 
+async function linkSubscription(payload: Payload, o: ResolvedMembership, subId: string | null, checkout?: Doc): Promise<Doc | undefined> {
+  const sub = subId ? await stripeOf(o).subscriptions.retrieve(subId) : null
+  const id = checkout ? checkout.metadata?.membership ?? checkout.client_reference_id : sub?.metadata?.membership
+  if (typeof id !== 'string' || !id) return
+  const collection = o.memberships as CollectionSlug
+  // Foreign metadata can contain an ID the host's adapter cannot parse.
+  const candidate = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true, disableErrors: true }).catch((err) => {
+    if (err?.name === 'CastError' || err?.name === 'BSONError' || err?.code === '22P02' || err?.cause?.code === '22P02') return null
+    throw err
+  })) as Doc | null
+  if (!candidate || String(candidate.id) !== id || (!checkout && candidate.stripe?.subscription && candidate.stripe.subscription !== subId)) return
+  if (subId && candidate.stripe?.subscription === subId) return candidate
+  let claim = await claimForChange(payload, o, id)
+  for (let delay = 10; !claim && delay <= 80; delay *= 2) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    const current = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
+    if (subId && current.stripe?.subscription === subId) return current
+    claim = await claimForChange(payload, o, id)
+  }
+  if (!claim) throw new Error(CHANGE_IN_PROGRESS_MESSAGE)
+  try {
+    const m = (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
+    if (subId && m.stripe?.subscription === subId) return m
+    if (!checkout && m.stripe?.subscription) return
+    const end = sub && periodEndOf(sub)
+    return await setMembership(payload, o, m, {
+      stripe: { ...m.stripe, customer: idOf(checkout ? checkout.customer : sub?.customer), subscription: subId },
+      status: sub ? statusFrom(sub.status) : 'incomplete',
+      startedAt: m.startedAt ?? new Date().toISOString(),
+      ...(end ? { currentPeriodEnd: new Date(end * 1000).toISOString() } : {}),
+    })
+  } finally {
+    await releaseChange(payload, o, id, claim)
+  }
+}
+
+function transientConflict(error: unknown): boolean {
+  const seen = new Set<object>()
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    seen.add(error)
+    const e = error as Doc
+    if (e.code === 112 || (Array.isArray(e.errorLabels) && e.errorLabels.includes('TransientTransactionError')) ||
+      (typeof e.hasErrorLabel === 'function' && e.hasErrorLabel('TransientTransactionError'))) return true
+    error = e.cause
+  }
+  return false
+}
+
+// Host callbacks can have external effects even when they throw.
+class CallbackFailure {
+  constructor(readonly error: unknown) {}
+}
+
+async function notify(callback: () => unknown) {
+  try {
+    await callback()
+  } catch (error) {
+    throw new CallbackFailure(error)
+  }
+}
+
 /**
  * Applies one Stripe webhook event. Safe to receive twice: payments are keyed
  * by invoice, and status updates are idempotent.
  */
 export async function handleStripeEvent(payload: Payload, event: StripeEvent): Promise<'handled' | 'ignored'> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await applyStripeEvent(payload, event)
+    } catch (error) {
+      if (error instanceof CallbackFailure) throw error.error
+      if (attempt >= 4 || !transientConflict(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt))
+    }
+  }
+}
+
+async function applyStripeEvent(payload: Payload, event: StripeEvent): Promise<'handled' | 'ignored'> {
   const o = membershipOf(payload)
   const obj = event.data.object as Doc
   switch (event.type) {
     case 'checkout.session.completed': {
       if (obj.mode !== 'subscription') return 'ignored'
-      const id = obj.metadata?.membership ?? obj.client_reference_id
-      const m = id ? await findBy(payload, o, { id: { equals: id } }) : undefined
-      if (!m) return 'ignored'
-      const subId = idOf(obj.subscription)
-      const sub = subId ? await stripeOf(o).subscriptions.retrieve(subId) : null
-      const end = sub ? periodEndOf(sub as Doc) : undefined
-      await setMembership(payload, o, m, {
-        stripe: { ...m.stripe, customer: idOf(obj.customer), subscription: subId },
-        status: sub ? statusFrom(sub.status) : 'incomplete',
-        startedAt: m.startedAt ?? new Date().toISOString(),
-        ...(end ? { currentPeriodEnd: new Date(end * 1000).toISOString() } : {}),
-      })
-      return 'handled'
+      return (await linkSubscription(payload, o, idOf(obj.subscription), obj)) ? 'handled' : 'ignored'
     }
     case 'invoice.paid': {
       const subId = subscriptionIdOf(obj)
-      const m = subId ? await findBy(payload, o, { 'stripe.subscription': { equals: subId } }) : undefined
-      if (!m || !(obj.amount_paid > 0)) return 'ignored'
+      if (!subId || !(obj.amount_paid > 0)) return 'ignored'
+      const m = (await findBy(payload, o, { 'stripe.subscription': { equals: subId } })) ?? (await linkSubscription(payload, o, subId))
+      if (!m) return 'ignored'
       const exists = await payload.find({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, limit: 1, depth: 0, overrideAccess: true })
-      if (exists.totalDocs) return 'ignored'
+      let payment = exists.docs[0] as Doc | undefined
+      if (payment && (!payment.pendingApplication || idOf(payment.membership) !== String(m.id))) return 'ignored'
       const paidAt = new Date(((obj.status_transitions?.paid_at as number) ?? (obj.created as number) ?? Date.now() / 1000) * 1000).toISOString()
       const share = (amount: number) => (m.amount > 0 ? Math.round((amount * obj.amount_paid) / m.amount) : 0)
-      const pledges = (m.pledges ?? []).map((p: Doc) => ({ category: idOf(p.category), amount: share(p.amount) }))
-      let payment: Doc
-      try {
-        payment = (await payload.create({
-          collection: o.payments as CollectionSlug,
-          data: { membership: m.id, user: idOf(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, invoiceId: obj.id, tier: idOf(m.tier), pledges, ...(scopeOfRow(o, m) !== null ? { [o.scopeField!]: idOf(m[o.scopeField!]) } : {}) } as never,
-          overrideAccess: true,
-          context: ctx,
-          // One document, kept unique by the invoiceId index; no transaction needed. Inside one,
-          // a multi-tenant host's relationship checks run in parallel and Mongo aborts them.
-          disableTransaction: true,
-        })) as Doc
-      } catch (err) {
-        // The same invoice arrived twice at once: the unique invoiceId let the other copy record it.
-        const recorded = await payload.count({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, overrideAccess: true })
-        if (recorded.totalDocs) return 'ignored'
-        throw err // anything else (or the other copy not committed yet): fail, so Stripe retries
+      const pledges = (m.pledges ?? []).map((p: Doc) => ({ category: rawId(p.category), amount: share(p.amount) }))
+      if (!payment) {
+        try {
+          payment = (await payload.create({
+            collection: o.payments as CollectionSlug,
+            data: { membership: m.id, user: rawId(m.user), amount: obj.amount_paid, currency: obj.currency ?? m.currency, paidAt, pendingApplication: true, invoiceId: obj.id, tier: rawId(m.tier), pledges, ...(scopeOfRow(o, m) !== null ? { [o.scopeField!]: rawId(m[o.scopeField!]) } : {}) } as never,
+            overrideAccess: true,
+            context: ctx,
+            // One document, kept unique by the invoiceId index; no transaction needed. Inside one,
+            // a multi-tenant host's relationship checks run in parallel and Mongo aborts them.
+            disableTransaction: true,
+          })) as Doc
+        } catch (err) {
+          if (transientConflict(err)) throw err
+          // The same invoice arrived twice at once: the unique invoiceId let the other copy record it.
+          const recorded = await payload.count({ collection: o.payments as CollectionSlug, where: { invoiceId: { equals: obj.id } }, overrideAccess: true })
+          if (recorded.totalDocs) return 'ignored'
+          throw err // anything else (or the other copy not committed yet): fail, so Stripe retries
+        }
       }
       const periodEnd = obj.lines?.data?.[0]?.period?.end as number | undefined
-      // Atomic writes outside a transaction, so two invoices paid at once both count: the total
-      // goes up with $inc, and only the delivery that actually flips the status reports it.
+      // Commit the invoice marker and membership credit together. Only the
+      // delivery that commits them owns the callbacks for this payment.
       const memberships = o.memberships as CollectionSlug
-      await payload.db.updateOne({
-        collection: memberships,
-        id: m.id,
-        data: { totalPaid: { $inc: obj.amount_paid }, ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) } as never,
-        returning: false,
-      })
-      const activated =
-        m.status !== 'active' &&
-        (await payload.db.updateOne({ collection: memberships, where: { and: [{ id: { equals: m.id } }, { status: { not_equals: 'active' } }] }, data: { status: 'active' } as never }))
-      const updated = (await payload.findByID({ collection: memberships, id: m.id, depth: 0, overrideAccess: true })) as Doc
-      if (activated && o.onStatusChange) await o.onStatusChange({ payload, membership: recordOf(o, updated), previous: m.status ?? null })
-      if (o.onPayment)
-        await o.onPayment({
-          payload,
-          membership: recordOf(o, updated),
-          payment: { id: String(payment.id), membership: String(m.id), user: String(idOf(m.user)), amount: obj.amount_paid, currency: payment.currency, paidAt, invoiceId: obj.id, pledges: pledges as never, tier: idOf(m.tier), scope: scopeOfRow(o, m) },
+      const transactionID = await payload.db.beginTransaction()
+      const req = transactionID == null ? undefined : { transactionID }
+      let ownsPayment = false
+      let credited = false
+      let updated: Doc
+      let previous: MembershipStatus
+      let activated = false
+      try {
+        const claimed = await payload.db.updateOne({
+          collection: o.payments as CollectionSlug, req,
+          where: { and: [{ id: { equals: payment.id } }, { pendingApplication: { equals: true } }] },
+          data: { pendingApplication: false } as never,
         })
+        if (!claimed) {
+          if (req) await payload.db.commitTransaction(req.transactionID)
+          return 'ignored'
+        }
+        ownsPayment = true
+        const current = await payload.db.findOne({ collection: memberships, where: { id: { equals: m.id } }, req })
+        if (!current) throw new Error('Payment membership missing')
+        previous = (current as Doc).status
+        const credit = { totalPaid: { $inc: payment.amount }, ...(periodEnd ? { currentPeriodEnd: new Date(periodEnd * 1000).toISOString() } : {}) }
+        const activation = previous !== 'active' && await payload.db.updateOne({
+          collection: memberships, req,
+          where: { and: [{ id: { equals: m.id } }, { status: { not_equals: 'active' } }] },
+          data: { ...credit, status: 'active' } as never,
+        })
+        activated = Boolean(activation)
+        updated = (activation || await payload.db.updateOne({ collection: memberships, id: m.id, req, data: credit as never })) as Doc
+        credited = true
+        if (req) await payload.db.commitTransaction(req.transactionID)
+      } catch (error) {
+        if (req) await payload.db.rollbackTransaction(req.transactionID)
+        else if (ownsPayment && !credited) {
+          await payload.db.updateOne({ collection: o.payments as CollectionSlug, id: payment.id, data: { pendingApplication: true } as never })
+        }
+        throw error
+      }
+      const receipt: PaymentRecord = {
+        id: String(payment.id), membership: String(m.id), user: String(idOf(payment.user)), amount: payment.amount,
+        currency: payment.currency, paidAt: payment.paidAt, invoiceId: obj.id, tier: idOf(payment.tier),
+        pledges: (payment.pledges ?? []).map((p: Doc) => ({ category: String(idOf(p.category)), amount: p.amount })), scope: scopeOfRow(o, m),
+      }
+      if (activated && o.onStatusChange) await notify(() => o.onStatusChange!({ payload, membership: recordOf(o, updated), previous }))
+      if (o.onPayment) await notify(() => o.onPayment!({ payload, membership: recordOf(o, updated), payment: receipt }))
       return 'handled'
     }
     case 'invoice.payment_failed': {

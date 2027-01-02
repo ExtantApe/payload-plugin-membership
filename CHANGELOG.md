@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+**Security release: no. Host action: Postgres and SQLite sites: create and run a migration for the new hidden field on payments.**
+
+- Concurrent `invoice.paid` deliveries are now also tested on SQLite with Payload 3.97.0. Postgres remains untried.
+
+### Fixed
+
+Paid invoices now keep numeric relationship IDs when recorded on Postgres and SQLite. Regression coverage uses SQLite with Payload 3.97.0. Postgres is untried.
+
+Stripe webhooks retry transient MongoDB write conflicts with a short backoff. A retry can finish crediting a saved payment and deliver its callbacks once.
+
+A paid invoice that arrives before the checkout webhook now links the subscription and records the payment. A repeated or delayed checkout keeps the paid membership active.
+
+**Tested** on GitHub CI: typecheck, build and the full suite (261 passed, 1 skipped), with new tests for delivery order, retries, duplicate events and overlapping writes.
+
+**Not-tested:** Postgres, real Stripe, and whether the new tests fail without the change.
+
 ## 0.6.1 (2027-01-01)
 
 **Security release: yes. Host action: update, above all sites with more than one auth collection. Multi-tenant sites should also read [Multi-tenant setup](README.md#multi-tenant-setup).**
