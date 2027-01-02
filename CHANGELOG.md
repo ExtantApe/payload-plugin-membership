@@ -8,6 +8,8 @@
 
 ### Fixed
 
+Paid invoices now keep numeric relationship IDs when recorded on Postgres and SQLite. Regression coverage uses SQLite with Payload 3.97.0. Postgres is untried.
+
 Stripe webhooks retry transient MongoDB write conflicts with a short backoff. A retry can finish crediting a saved payment and deliver its callbacks once.
 
 A paid invoice that arrives before the checkout webhook now links the subscription and records the payment. A repeated or delayed checkout keeps the paid membership active.

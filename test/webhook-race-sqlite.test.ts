@@ -11,7 +11,7 @@ import { membershipPlugin } from '../src/index.js'
 import { fakeStripe } from './fake-stripe.js'
 
 const key = 'membership-webhook-race-sqlite'
-const { stripe, event } = fakeStripe()
+const { stripe, event, subs } = fakeStripe()
 const payments: string[] = []
 const transitions: string[] = []
 let directory: string
@@ -62,7 +62,7 @@ afterAll(async () => {
 async function pendingMember(subscription: string) {
   const user = await payload.create({ collection: 'users', data: { email: `${subscription}@example.com`, password: 'made-up-password' } as never })
   const member = await payload.create({
-    collection: 'memberships' as never,
+    collection: 'memberships',
     data: { user: user.id, kind: 'pledge', interval: 'month', amount: 500, currency: 'usd', stripe: { subscription } } as never,
   })
   expect(member).toMatchObject({ status: 'pending', totalPaid: 0 })
@@ -83,7 +83,7 @@ async function deliver(e: ReturnType<typeof invoice>) {
   return res.status === 200 ? body.result : res.status
 }
 
-const getMember = (id: string | number) => payload.findByID({ collection: 'memberships' as never, id, depth: 0 })
+const getMember = (id: string | number) => payload.findByID({ collection: 'memberships', id, depth: 0 })
 
 async function race(member: Awaited<ReturnType<typeof pendingMember>>, invoiceId: string) {
   const e = invoice(invoiceId, member.subscription)
@@ -124,4 +124,31 @@ it('credits both different invoices paid simultaneously for one SQLite member', 
   const results = await Promise.all([deliver(invoice('in_pair_a', subscription)), deliver(invoice('in_pair_b', subscription, 700))])
   expect(results).toEqual(['handled', 'handled'])
   expect(await getMember(membership)).toMatchObject({ status: 'active', totalPaid: 1200 })
+})
+
+it('keeps numeric pledge relationships from checkout through the first paid invoice', async () => {
+  const account = { email: 'pledge@example.com', password: 'made-up-password' }
+  const user = await payload.create({ collection: 'users', data: account })
+  const { token } = await payload.login({ collection: 'users', data: account })
+  const category = await payload.create({ collection: 'membership-categories', data: { name: 'Conservation', minimum: 100 } })
+  expect(typeof category.id).toBe('number')
+  const request = new Request('https://members.example.com/api/memberships/checkout', {
+    method: 'POST',
+    headers: { authorization: `JWT ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ interval: 'month', pledges: [{ category: String(category.id), amount: 500 }] }),
+  })
+  const response = await handleEndpoints({ config: Promise.resolve(payload.config), payloadInstanceCacheKey: key, request } as never)
+  expect(response.status).toBe(200)
+  const { membership } = await response.json() as { membership: string }
+  const member = await getMember(membership)
+  const relationships = { user: user.id, pledges: [{ category: category.id, amount: 500 }] }
+  expect(member).toMatchObject({ ...relationships, status: 'pending' })
+
+  const subscription = 'sub_checkout_pledge'
+  subs.set(subscription, { id: subscription, status: 'incomplete', metadata: { membership } })
+  expect(await deliver(invoice('in_checkout_pledge', subscription))).toBe('handled')
+  const rows = await payload.find({ collection: 'membership-payments', where: { invoiceId: { equals: 'in_checkout_pledge' } }, depth: 0 })
+  expect(rows.docs).toHaveLength(1)
+  expect(rows.docs[0]).toMatchObject({ ...relationships, membership: member.id, pendingApplication: false })
+  expect(await getMember(membership)).toMatchObject({ status: 'active', totalPaid: 500, stripe: { subscription } })
 })
